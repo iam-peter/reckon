@@ -1218,6 +1218,157 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(fails(u"axis([0, 1, 0, 1, 2, 1])"_s));
     }
 
+    void bitField()
+    {
+        Calculator calc;
+        auto bits = [&calc](const QString &text) { return calc.bitField(text).value(u"bits"_s).toString(); };
+        QCOMPARE(bits(u"5"_s), QString(61, u'0') + u"101"_s);
+        QCOMPARE(bits(u"-1"_s), QString(64, u'1'));
+        QCOMPARE(bits(u"-2"_s), QString(63, u'1') + u'0');
+        QVERIFY(calc.bitField(u"-2"_s).value(u"negative"_s).toBool());
+        QCOMPARE(bits(u"2^63"_s), u'1' + QString(63, u'0'));
+        // Not a whole number, or too large, or not a number: no bits.
+        QVERIFY(calc.bitField(u"0.5"_s).isEmpty());
+        QVERIFY(calc.bitField(u"2^64"_s).isEmpty());
+        QVERIFY(calc.bitField(u"[1 2]"_s).isEmpty());
+        QVERIFY(calc.bitField(u"3 m"_s).isEmpty());
+        QVERIFY(calc.bitField(u"1 +"_s).isEmpty());
+        // Empty: the last result.
+        calc.evaluate(u"12"_s);
+        QCOMPARE(bits(QString()), QString(60, u'0') + u"1100"_s);
+        // Back to text, signed when the highest bit is set.
+        QCOMPARE(calc.bitsText(QString(61, u'0') + u"110"_s, true), u"6"_s);
+        QCOMPARE(calc.bitsText(QString(64, u'1'), true), u"-1"_s);
+        QCOMPARE(calc.bitsText(QString(64, u'1'), false), u"18446744073709551615"_s);
+        QCOMPARE(calc.bitsText(u'0' + QString(63, u'1'), true), u"9223372036854775807"_s);
+        calc.setResultFormat(Calculator::Hexadecimal);
+        QCOMPARE(calc.bitsText(QString(56, u'0') + u"11111111"_s, true), u"0xff"_s);
+        QVERIFY(calc.bitsText(u"2"_s, true).isEmpty());
+    }
+
+    void units()
+    {
+        Calculator calc;
+        auto shown = [&calc](const QString &text) {
+            calc.evaluate(text);
+            return calc.error().isEmpty() ? calc.ans() : calc.error();
+        };
+        QCOMPARE(shown(u"3 feet in meters"_s), u"0.9144 meters"_s);
+        QCOMPARE(shown(u"3 ft -> cm"_s), u"91.44 cm"_s);
+        QCOMPARE(shown(u"3 ft"_s), u"0.9144 m"_s);
+        QCOMPARE(shown(u"90 km/h in m/s"_s), u"25 m/s"_s);
+        QCOMPARE(shown(u"90 kmh"_s), u"25 m/s"_s);
+        QCOMPARE(shown(u"2 m * 3 m"_s), u"6 m²"_s);
+        QCOMPARE(shown(u"10 N * 2 m"_s), u"20 J"_s);
+        QCOMPARE(shown(u"1 kWh in J"_s), u"3600000 J"_s);
+        QCOMPARE(shown(u"5 kg * 9.81 m/s^2"_s), u"49.05 N"_s);
+        QCOMPARE(shown(u"9.81 m/s^2"_s), u"9.81 m/s²"_s);
+        QCOMPARE(shown(u"sqrt(16 m^2)"_s), u"4 m"_s);
+        QCOMPARE(shown(u"1 / (2 s)"_s), u"0.5 Hz"_s);
+        QCOMPARE(shown(u"1 m + 20 cm"_s), u"1.2 m"_s);
+        QCOMPARE(shown(u"(1 m + 20 cm) in cm"_s), u"120 cm"_s);
+        QCOMPARE(shown(u"6 m / (2 m)"_s), u"3"_s);
+        QCOMPARE(shown(u"[1 2 3] m in cm"_s), u"[100, 200, 300] cm"_s);
+        QCOMPARE(shown(u"sum([1 m, 20 cm])"_s), u"1.2 m"_s);
+        QCOMPARE(shown(u"2 h + 30 min in min"_s), u"150 min"_s);
+        QCOMPARE(shown(u"1 lb in g"_s), u"453.59237 g"_s);
+        QCOMPARE(shown(u"1 atm in psi"_s), u"14.6959487755142 psi"_s);
+        QCOMPARE(shown(u"3 m > 2 ft"_s), u"1"_s);
+        // Wrong kinds of quantity are errors.
+        QCOMPARE(shown(u"1 m + 1 s"_s), u"The units differ: m and s"_s);
+        QCOMPARE(shown(u"1 m + 1"_s), u"The units differ: m and a plain number"_s);
+        QCOMPARE(shown(u"3 m in s"_s), u"A value in m cannot be shown in s: the units differ, m and s"_s);
+        QCOMPARE(shown(u"3 in 2"_s), u"After in comes a unit: 3 ft in cm"_s);
+        QCOMPARE(shown(u"sin(3 m)"_s), u"sin needs plain numbers, not m"_s);
+        QCOMPARE(shown(u"sqrt(2 m)"_s), u"sqrt of m has no unit"_s);
+        QCOMPARE(shown(u"(2 m)!"_s), u"! needs a plain number, not m"_s);
+        // A variable hides a unit of its name.
+        QCOMPARE(shown(u"m = 5"_s), u"5"_s);
+        QCOMPARE(shown(u"2 m"_s), u"10"_s);
+        // Quantities in variables, and their elements.
+        QCOMPARE(shown(u"d = [1 2 3] km"_s), u"[1000, 2000, 3000] m"_s);
+        QCOMPARE(shown(u"d(2) in km"_s), u"2 km"_s);
+        QCOMPARE(shown(u"speed = 100 km / (2 h)"_s), u"13.8888888888889 m/s"_s);
+        QCOMPARE(shown(u"speed in kmh"_s), u"50 kmh"_s);
+        QCOMPARE(calc.preview(u"speed * 3 s"_s), u"41.6666666666667 m"_s);
+    }
+
+    void statementsAndAssignments()
+    {
+        Calculator calc;
+        // Statements apart by ; go in as entries of their own.
+        QVERIFY(calc.evaluate(u"v = 0:10; v(v > 6)"_s));
+        QCOMPARE(calc.history()->count(), 2);
+        QCOMPARE(calc.history()->expressionAt(0), u"v = 0:10"_s);
+        QCOMPARE(resultAt(calc, 1), u"[7, 8, 9, 10]"_s);
+        QCOMPARE(calc.preview(u"w = [1 2; 3 4]; w(2, :)"_s), u"[3, 4]"_s);
+        QCOMPARE(calc.history()->count(), 2);
+        // A trailing ; is no statement.
+        QVERIFY(calc.evaluate(u"a = 1;"_s));
+        QCOMPARE(calc.history()->count(), 3);
+        // Up to the first that fails.
+        QVERIFY(!calc.evaluate(u"b = 1 / 0; c = 2"_s));
+        QCOMPARE(calc.history()->count(), 4);
+
+        // Elements assigned, the variable before them changed.
+        QVERIFY(calc.evaluate(u"u = [1, 2, 3]"_s));
+        QVERIFY(calc.evaluate(u"u(2) = 20"_s));
+        QCOMPARE(calc.ans(), u"[1, 20, 3]"_s);
+        QVERIFY(calc.evaluate(u"u(end + 1) = 4"_s));
+        QCOMPARE(calc.ans(), u"[1, 20, 3, 4]"_s);
+        QVERIFY(calc.evaluate(u"u(u > 3) = 0"_s));
+        QCOMPARE(calc.ans(), u"[1, 0, 3, 0]"_s);
+        QVERIFY(calc.evaluate(u"u(1) = []"_s));
+        QCOMPARE(calc.ans(), u"[0, 3, 0]"_s);
+        QVERIFY(calc.evaluate(u"s = u * 2"_s));
+        QCOMPARE(calc.ans(), u"[0, 6, 0]"_s);
+        // Editing the first entry carries through every one after it.
+        const int first = 4;
+        QCOMPARE(calc.history()->expressionAt(first), u"u = [1, 2, 3]"_s);
+        QVERIFY(calc.edit(first, u"u = [1, 2, -3]"_s));
+        QCOMPARE(resultAt(calc, first + 1), u"[1, 20, -3]"_s);
+        QCOMPARE(calc.ans(), u"[0, -6, 0]"_s);
+        // Matrices: a row, a column, growing, and rows taken out.
+        QVERIFY(calc.evaluate(u"M = eye(2)"_s));
+        QVERIFY(calc.evaluate(u"M(2, :) = [5, 6]"_s));
+        QCOMPARE(calc.ans(), u"[1, 0; 5, 6]"_s);
+        QVERIFY(calc.evaluate(u"M(3, 3) = 9"_s));
+        QCOMPARE(calc.ans(), u"[1, 0, 0; 5, 6, 0; 0, 0, 9]"_s);
+        QVERIFY(calc.evaluate(u"M(:, 1) = []"_s));
+        QCOMPARE(calc.ans(), u"[0, 0; 6, 0; 0, 9]"_s);
+        QVERIFY(!calc.evaluate(u"M(1, 1) = []"_s));
+        QCOMPARE(calc.error(), u"Only whole rows or columns can be taken out: A(2, :) = []"_s);
+        // A failed assignment holds the name, as x = 1 / 0 would.
+        QVERIFY(!calc.evaluate(u"M(1, 1) = 2"_s));
+        QCOMPARE(calc.error(), u"M has an error"_s);
+        QVERIFY(!calc.evaluate(u"E = eye(2); E(1:2, 1) = [1, 2, 3]"_s));
+        QCOMPARE(calc.error(), u"3 elements cannot go into 2 places"_s);
+        // A new name starts empty; a function stays a function.
+        QVERIFY(calc.evaluate(u"z(3) = 1"_s));
+        QCOMPARE(calc.ans(), u"[0, 0, 1]"_s);
+        QVERIFY(calc.evaluate(u"f(x) = x^2"_s));
+        QVERIFY(calc.evaluate(u"f(3)"_s));
+        QCOMPARE(calc.ans(), u"9"_s);
+        // A variable with a name in parentheses: its elements.
+        QVERIFY(calc.evaluate(u"k = 2"_s));
+        QVERIFY(calc.evaluate(u"z(k) = 7"_s));
+        QCOMPARE(calc.ans(), u"[0, 7, 1]"_s);
+        QVERIFY(calc.evaluate(u"q = 5; q(2) = 3"_s));
+        QCOMPARE(calc.ans(), u"[5, 3]"_s);
+
+        // Several outputs.
+        QVERIFY(calc.evaluate(u"[r, c] = size(ones(2, 3))"_s));
+        QCOMPARE(calc.preview(u"r"_s), u"2"_s);
+        QCOMPARE(calc.preview(u"c"_s), u"3"_s);
+        QVERIFY(calc.evaluate(u"[m, i] = max([3, 9, 4])"_s));
+        QCOMPARE(calc.preview(u"[m, i]"_s), u"[9, 2]"_s);
+        QVERIFY(calc.evaluate(u"[~, j] = min([3, 9, 1])"_s));
+        QCOMPARE(calc.preview(u"j"_s), u"3"_s);
+        QVERIFY(!calc.evaluate(u"[x1, x2] = sqrt(4)"_s));
+        QCOMPARE(calc.error(), u"sqrt gives one value, not 2"_s);
+        QVERIFY(!calc.evaluate(u"[x1, x2] = 1 + 2"_s));
+    }
+
     void vectorsInTheCalculator()
     {
         Calculator calc;

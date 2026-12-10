@@ -315,6 +315,175 @@ QList<Number> generalEigenvalues(Dense h, int position)
     return values;
 }
 
+Dense identityDense(qsizetype n)
+{
+    Dense d(n, n);
+    for (qsizetype i = 0; i < n; ++i)
+        d(i, i) = 1;
+    return d;
+}
+
+// Fills the columns of `q` not marked in `filled` with unit vectors
+// orthogonal to every other column.
+void completeOrthonormal(Dense &q, std::vector<bool> &filled)
+{
+    const qsizetype m = q.rows;
+    for (qsizetype j = 0; j < q.cols; ++j) {
+        if (filled[size_t(j)])
+            continue;
+        // The unit vector that sticks out furthest from what is there.
+        std::vector<Number> best;
+        Number bestNorm = -1;
+        for (qsizetype k = 0; k < m; ++k) {
+            std::vector<Number> w(static_cast<size_t>(m), 0);
+            w[size_t(k)] = 1;
+            for (int pass = 0; pass < 2; ++pass) {
+                for (qsizetype c = 0; c < q.cols; ++c) {
+                    if (!filled[size_t(c)])
+                        continue;
+                    Number dot = 0;
+                    for (qsizetype r = 0; r < m; ++r)
+                        dot += q(r, c) * w[size_t(r)];
+                    for (qsizetype r = 0; r < m; ++r)
+                        w[size_t(r)] -= dot * q(r, c);
+                }
+            }
+            Number norm = 0;
+            for (Number x : w)
+                norm += x * x;
+            if (norm > bestNorm) {
+                bestNorm = norm;
+                best = w;
+            }
+        }
+        const Number norm = std::sqrt(bestNorm);
+        for (qsizetype r = 0; r < m; ++r)
+            q(r, j) = best[size_t(r)] / norm;
+        filled[size_t(j)] = true;
+    }
+}
+
+// One-sided Jacobi on a matrix of at least as many rows as columns:
+// u m×m, the singular values from the largest down, v n×n.
+void tallSvd(Dense b, Dense &u, std::vector<Number> &sigma, Dense &v)
+{
+    const qsizetype m = b.rows;
+    const qsizetype n = b.cols;
+    v = identityDense(n);
+    for (int sweep = 0; sweep < 80; ++sweep) {
+        bool rotated = false;
+        for (qsizetype p = 0; p < n; ++p) {
+            for (qsizetype q = p + 1; q < n; ++q) {
+                Number alpha = 0, beta = 0, gamma = 0;
+                for (qsizetype i = 0; i < m; ++i) {
+                    alpha += b(i, p) * b(i, p);
+                    beta += b(i, q) * b(i, q);
+                    gamma += b(i, p) * b(i, q);
+                }
+                if (gamma == 0 || std::fabs(gamma) <= Epsilon * std::sqrt(alpha * beta))
+                    continue;
+                rotated = true;
+                const Number zeta = (beta - alpha) / (2 * gamma);
+                const Number t = (zeta >= 0 ? 1 : -1) / (std::fabs(zeta) + std::sqrt(1 + zeta * zeta));
+                const Number c = 1 / std::sqrt(1 + t * t);
+                const Number s = c * t;
+                for (qsizetype i = 0; i < m; ++i) {
+                    const Number bp = b(i, p);
+                    const Number bq = b(i, q);
+                    b(i, p) = c * bp - s * bq;
+                    b(i, q) = s * bp + c * bq;
+                }
+                for (qsizetype i = 0; i < n; ++i) {
+                    const Number vp = v(i, p);
+                    const Number vq = v(i, q);
+                    v(i, p) = c * vp - s * vq;
+                    v(i, q) = s * vp + c * vq;
+                }
+            }
+        }
+        if (!rotated)
+            break;
+    }
+    std::vector<Number> norms(static_cast<size_t>(n));
+    for (qsizetype j = 0; j < n; ++j) {
+        Number sum = 0;
+        for (qsizetype i = 0; i < m; ++i)
+            sum += b(i, j) * b(i, j);
+        norms[size_t(j)] = std::sqrt(sum);
+    }
+    std::vector<qsizetype> order(static_cast<size_t>(n));
+    for (qsizetype j = 0; j < n; ++j)
+        order[size_t(j)] = j;
+    std::stable_sort(order.begin(), order.end(),
+                     [&norms](qsizetype x, qsizetype y) { return norms[size_t(x)] > norms[size_t(y)]; });
+    const Number largest = n > 0 ? norms[size_t(order[0])] : 0;
+    const Number tiny = Number(std::max(m, n)) * Epsilon * largest;
+    u = Dense(m, m);
+    Dense sorted(n, n);
+    sigma.assign(size_t(n), 0);
+    std::vector<bool> filled(static_cast<size_t>(m), false);
+    for (qsizetype k = 0; k < n; ++k) {
+        const qsizetype j = order[size_t(k)];
+        sigma[size_t(k)] = norms[size_t(j)];
+        for (qsizetype i = 0; i < n; ++i)
+            sorted(i, k) = v(i, j);
+        if (norms[size_t(j)] > tiny && norms[size_t(j)] > 0) {
+            for (qsizetype i = 0; i < m; ++i)
+                u(i, k) = b(i, j) / norms[size_t(j)];
+            filled[size_t(k)] = true;
+        } else {
+            sigma[size_t(k)] = norms[size_t(j)] > tiny ? norms[size_t(j)] : 0;
+        }
+    }
+    v = sorted;
+    completeOrthonormal(u, filled);
+}
+
+// u s v' of any matrix, u m×m, v n×n, sigma min(m, n) long.
+void fullSvd(const Dense &a, Dense &u, std::vector<Number> &sigma, Dense &v)
+{
+    if (a.rows >= a.cols) {
+        tallSvd(a, u, sigma, v);
+        return;
+    }
+    Dense t(a.cols, a.rows);
+    for (qsizetype r = 0; r < a.rows; ++r)
+        for (qsizetype c = 0; c < a.cols; ++c)
+            t(c, r) = a(r, c);
+    tallSvd(t, v, sigma, u);
+}
+
+// A sign that makes the largest element of each column positive, so
+// results do not flip between runs that differ in rounding.
+void normalizeSigns(Dense &q)
+{
+    for (qsizetype c = 0; c < q.cols; ++c) {
+        qsizetype at = 0;
+        for (qsizetype r = 1; r < q.rows; ++r) {
+            if (std::fabs(q(r, c)) > std::fabs(q(at, c)) * (1 + 1e-9))
+                at = r;
+        }
+        if (q.rows > 0 && q(at, c) < 0) {
+            for (qsizetype r = 0; r < q.rows; ++r)
+                q(r, c) = -q(r, c);
+        }
+    }
+}
+
+Dense product(const Dense &a, const Dense &b)
+{
+    Dense c(a.rows, b.cols);
+    for (qsizetype i = 0; i < a.rows; ++i)
+        for (qsizetype k = 0; k < a.cols; ++k) {
+            const Number f = a(i, k);
+            if (f == 0)
+                continue;
+            for (qsizetype j = 0; j < b.cols; ++j)
+                c(i, j) += f * b(k, j);
+        }
+    return c;
+}
+
 } // namespace
 
 namespace Linear {
@@ -539,6 +708,263 @@ Number norm(const Value &a)
     const Value gram = multiply(transpose(a), a);
     const QList<Number> values = symmetricEigenvalues(Dense(gram));
     return values.isEmpty() ? 0 : std::sqrt(std::max<Number>(values.last(), 0));
+}
+
+Value eigenvectors(const Value &a, const QList<Number> &values, int position)
+{
+    needSquare(a, "eig", position);
+    const qsizetype n = a.rows();
+    const Dense m(a);
+    const Number scale = std::max<Number>(1, m.largest());
+    Dense result(n, n);
+    qsizetype column = 0;
+    while (column < values.size()) {
+        // Equal eigenvalues share a space of eigenvectors.
+        qsizetype count = 1;
+        while (column + count < values.size()
+               && std::fabs(values[column + count] - values[column]) <= 1e-8 * scale)
+            ++count;
+        Dense shifted = m;
+        for (qsizetype i = 0; i < n; ++i)
+            shifted(i, i) -= values[column];
+        Dense u(0, 0), v(0, 0);
+        std::vector<Number> sigma;
+        fullSvd(shifted, u, sigma, v);
+        // The directions shifted takes nearest to zero.
+        for (qsizetype k = 0; k < count; ++k) {
+            qsizetype from = n - count + k;
+            if (sigma[size_t(from)] > 1e-6 * scale)
+                from = n - 1; // short of eigenvectors: the best one again
+            for (qsizetype i = 0; i < n; ++i)
+                result(i, column + k) = v(i, from);
+        }
+        column += count;
+    }
+    normalizeSigns(result);
+    return result.value();
+}
+
+Svd svd(const Value &a)
+{
+    Dense u(0, 0), v(0, 0);
+    std::vector<Number> sigma;
+    fullSvd(Dense(a), u, sigma, v);
+    Dense s(a.rows(), a.cols());
+    for (size_t k = 0; k < sigma.size(); ++k)
+        s(qsizetype(k), qsizetype(k)) = sigma[k];
+    return {u.value(), s.value(), v.value()};
+}
+
+QList<Number> singularValues(const Value &a)
+{
+    Dense u(0, 0), v(0, 0);
+    std::vector<Number> sigma;
+    fullSvd(Dense(a), u, sigma, v);
+    return QList<Number>(sigma.cbegin(), sigma.cend());
+}
+
+std::pair<Value, Value> qr(const Value &a)
+{
+    Dense r(a);
+    const qsizetype m = r.rows;
+    const qsizetype n = r.cols;
+    Dense q = identityDense(m);
+    for (qsizetype k = 0; k < std::min(m - 1, n); ++k) {
+        Number norm = 0;
+        for (qsizetype i = k; i < m; ++i)
+            norm += r(i, k) * r(i, k);
+        norm = std::sqrt(norm);
+        if (norm == 0)
+            continue;
+        const Number alpha = r(k, k) > 0 ? -norm : norm;
+        std::vector<Number> w(static_cast<size_t>(m - k));
+        for (qsizetype i = k; i < m; ++i)
+            w[size_t(i - k)] = r(i, k);
+        w[0] -= alpha;
+        Number ww = 0;
+        for (Number x : w)
+            ww += x * x;
+        if (ww == 0)
+            continue;
+        for (qsizetype c = 0; c < n; ++c) {
+            Number dot = 0;
+            for (qsizetype i = k; i < m; ++i)
+                dot += w[size_t(i - k)] * r(i, c);
+            const Number f = 2 * dot / ww;
+            for (qsizetype i = k; i < m; ++i)
+                r(i, c) -= f * w[size_t(i - k)];
+        }
+        for (qsizetype row = 0; row < m; ++row) {
+            Number dot = 0;
+            for (qsizetype i = k; i < m; ++i)
+                dot += q(row, i) * w[size_t(i - k)];
+            const Number f = 2 * dot / ww;
+            for (qsizetype i = k; i < m; ++i)
+                q(row, i) -= f * w[size_t(i - k)];
+        }
+        for (qsizetype i = k + 1; i < m; ++i)
+            r(i, k) = 0;
+    }
+    return {q.value(), r.value()};
+}
+
+Lu lu(const Value &a)
+{
+    Dense u(a);
+    const qsizetype m = u.rows;
+    const qsizetype n = u.cols;
+    const qsizetype k = std::min(m, n);
+    Dense l = identityDense(m);
+    std::vector<qsizetype> order(static_cast<size_t>(m));
+    for (qsizetype i = 0; i < m; ++i)
+        order[size_t(i)] = i;
+    const Number tiny = tolerance(u);
+    for (qsizetype c = 0; c < k; ++c) {
+        qsizetype pivot = c;
+        for (qsizetype r = c + 1; r < m; ++r) {
+            if (std::fabs(u(r, c)) > std::fabs(u(pivot, c)))
+                pivot = r;
+        }
+        if (pivot != c) {
+            for (qsizetype j = 0; j < n; ++j)
+                std::swap(u(c, j), u(pivot, j));
+            for (qsizetype j = 0; j < c; ++j)
+                std::swap(l(c, j), l(pivot, j));
+            std::swap(order[size_t(c)], order[size_t(pivot)]);
+        }
+        if (std::fabs(u(c, c)) <= tiny)
+            continue;
+        for (qsizetype r = c + 1; r < m; ++r) {
+            const Number f = u(r, c) / u(c, c);
+            l(r, c) = f;
+            for (qsizetype j = c; j < n; ++j)
+                u(r, j) -= f * u(c, j);
+            u(r, c) = 0;
+        }
+    }
+    Dense lower(m, k);
+    for (qsizetype r = 0; r < m; ++r)
+        for (qsizetype c = 0; c < k; ++c)
+            lower(r, c) = l(r, c);
+    Dense upper(k, n);
+    for (qsizetype r = 0; r < k; ++r)
+        for (qsizetype c = 0; c < n; ++c)
+            upper(r, c) = u(r, c);
+    Dense p(m, m);
+    for (qsizetype r = 0; r < m; ++r)
+        p(r, order[size_t(r)]) = 1;
+    return {lower.value(), upper.value(), p.value()};
+}
+
+Value nullSpace(const Value &a)
+{
+    const Dense m(a);
+    Dense u(0, 0), v(0, 0);
+    std::vector<Number> sigma;
+    fullSvd(m, u, sigma, v);
+    const Number largest = sigma.empty() ? 0 : sigma.front();
+    const Number tiny = Number(std::max(m.rows, m.cols)) * Epsilon * largest;
+    qsizetype rank = 0;
+    for (Number s : sigma)
+        rank += s > tiny ? 1 : 0;
+    Dense basis(m.cols, m.cols - rank);
+    for (qsizetype c = rank; c < m.cols; ++c)
+        for (qsizetype r = 0; r < m.cols; ++r)
+            basis(r, c - rank) = v(r, c);
+    normalizeSigns(basis);
+    return basis.value();
+}
+
+Value pseudoInverse(const Value &a)
+{
+    const Dense m(a);
+    Dense u(0, 0), v(0, 0);
+    std::vector<Number> sigma;
+    fullSvd(m, u, sigma, v);
+    const Number largest = sigma.empty() ? 0 : sigma.front();
+    const Number tiny = Number(std::max(m.rows, m.cols)) * Epsilon * largest;
+    Dense result(m.cols, m.rows);
+    for (size_t k = 0; k < sigma.size(); ++k) {
+        if (sigma[k] <= tiny)
+            continue;
+        for (qsizetype r = 0; r < m.cols; ++r)
+            for (qsizetype c = 0; c < m.rows; ++c)
+                result(r, c) += v(r, qsizetype(k)) * u(c, qsizetype(k)) / sigma[k];
+    }
+    if (!a.isArray())
+        return result(0, 0);
+    return result.value();
+}
+
+Number condition(const Value &a)
+{
+    const QList<Number> sigma = singularValues(a);
+    if (sigma.isEmpty())
+        return 0;
+    if (sigma.last() == 0)
+        return std::numeric_limits<Number>::infinity();
+    return sigma.first() / sigma.last();
+}
+
+Value kron(const Value &a, const Value &b)
+{
+    const qsizetype rows = a.rows() * b.rows();
+    const qsizetype cols = a.cols() * b.cols();
+    if (rows * cols > MaxVectorSize)
+        throw CalcError{u"kron would make too large an array"_s};
+    QList<Number> elements(rows * cols);
+    for (qsizetype c = 0; c < cols; ++c)
+        for (qsizetype r = 0; r < rows; ++r)
+            elements[c * rows + r] = a.at(r / b.rows(), c / b.cols()) * b.at(r % b.rows(), c % b.cols());
+    if (rows == 1 && cols == 1)
+        return elements.first();
+    return Value::matrix(rows, cols, std::move(elements));
+}
+
+// Scaling and squaring with a Padé approximant of degree 6, as Golub
+// and Van Loan give it.
+Value exponential(const Value &a, int position)
+{
+    needSquare(a, "expm", position);
+    if (!a.isArray())
+        return std::exp(a.at(0));
+    const qsizetype n = a.rows();
+    Dense m(a);
+    Number rowSum = 0;
+    for (qsizetype r = 0; r < n; ++r) {
+        Number s = 0;
+        for (qsizetype c = 0; c < n; ++c)
+            s += std::fabs(m(r, c));
+        rowSum = std::max(rowSum, s);
+    }
+    if (!std::isfinite(rowSum))
+        throw CalcError{u"expm needs finite numbers"_s, position};
+    const int j = rowSum > 0 ? std::max(0, 1 + int(std::floor(std::log2(rowSum)))) : 0;
+    const Number scale = std::ldexp(1.0, -j);
+    for (Number &x : m.data)
+        x *= scale;
+    const int q = 6;
+    Number c = 0.5;
+    Dense x = m;
+    Dense numerator = identityDense(n);
+    Dense denominator = identityDense(n);
+    for (qsizetype i = 0; i < n * n; ++i) {
+        numerator.data[size_t(i)] += c * m.data[size_t(i)];
+        denominator.data[size_t(i)] -= c * m.data[size_t(i)];
+    }
+    for (int k = 2; k <= q; ++k) {
+        c = c * (q - k + 1) / (k * (2 * q - k + 1));
+        x = product(m, x);
+        const Number sign = k % 2 == 0 ? 1 : -1;
+        for (qsizetype i = 0; i < n * n; ++i) {
+            numerator.data[size_t(i)] += c * x.data[size_t(i)];
+            denominator.data[size_t(i)] += sign * c * x.data[size_t(i)];
+        }
+    }
+    Value f = solve(denominator.value(), numerator.value(), position);
+    for (int k = 0; k < j; ++k)
+        f = multiply(f, f, position);
+    return f.isArray() ? f : Value::matrix(1, 1, {f.at(0)});
 }
 
 } // namespace Linear

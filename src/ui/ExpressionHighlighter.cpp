@@ -58,7 +58,7 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
         case Token::Identifier:
             if (m_calculator && m_calculator->isFunction(token.text))
                 format.setForeground(m_functionColor);
-            else if (m_calculator && m_calculator->isVariable(token.text))
+            else if (m_calculator && (m_calculator->isVariable(token.text) || m_calculator->isUnit(token.text)))
                 format.setForeground(m_variableColor);
             else
                 continue;

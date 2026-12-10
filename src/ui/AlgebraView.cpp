@@ -1,6 +1,9 @@
 #include "AlgebraView.h"
 
 #include "PlotStyle.h"
+#include "core/Environment.h"
+#include "core/Expression.h"
+#include "core/Lexer.h"
 #include "core/Linear.h"
 
 #include <QCursor>
@@ -46,6 +49,116 @@ QString number(double value)
 
 const QString Subscripts[3] = {u"₁"_s, u"₂"_s, u"₃"_s};
 
+using Point = std::array<double, 3>;
+
+Point operator+(const Point &a, const Point &b)
+{
+    return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
+}
+
+Point operator-(const Point &a, const Point &b)
+{
+    return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+}
+
+Point operator*(const Point &a, double k)
+{
+    return {a[0] * k, a[1] * k, a[2] * k};
+}
+
+double dot(const Point &a, const Point &b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+Point cross(const Point &a, const Point &b)
+{
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+double length(const Point &a)
+{
+    return std::sqrt(dot(a, a));
+}
+
+Point unit(const Point &a)
+{
+    return a * (1 / length(a));
+}
+
+// (1, 2) or (1, 2, 3).
+QString pointText(const Point &p, int size)
+{
+    QStringList parts;
+    for (int i = 0; i < size; ++i)
+        parts.append(number(p[size_t(i)]));
+    return u'(' + parts.join(u", "_s) + u')';
+}
+
+// n · (x, y, z) = d, written out: 2x − y + z = 3.
+QString equation(const Point &n, double d)
+{
+    // Scaled so the largest coefficient is about 1 when they are not
+    // whole numbers.
+    QString text;
+    const char *names[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; ++i) {
+        const double c = std::fabs(n[size_t(i)]) < 1e-12 ? 0 : n[size_t(i)];
+        if (c == 0)
+            continue;
+        const QString magnitude = std::fabs(c) == 1 ? QString() : number(std::fabs(c));
+        if (text.isEmpty())
+            text = (c < 0 ? u"−"_s : QString()) + magnitude + QLatin1StringView(names[i]);
+        else
+            text += (c < 0 ? u" − "_s : u" + "_s) + magnitude + QLatin1StringView(names[i]);
+    }
+    return text + u" = "_s + number(d);
+}
+
+// line(p, q): the kind and the text of each argument.
+struct ConstructionText
+{
+    QString kind;
+    QStringList arguments;
+};
+
+std::optional<ConstructionText> splitConstruction(const QString &text)
+{
+    static const QStringList kinds = {u"point"_s, u"line"_s, u"plane"_s, u"span"_s};
+    QList<Token> tokens;
+    try {
+        tokens = tokenize(text, true);
+    } catch (...) {
+        return std::nullopt;
+    }
+    while (!tokens.isEmpty() && tokens.last().type == Token::End)
+        tokens.removeLast();
+    if (tokens.size() < 3 || tokens[0].type != Token::Identifier || !kinds.contains(tokens[0].text)
+        || tokens[1].type != Token::LeftParen || tokens.last().type != Token::RightParen) {
+        return std::nullopt;
+    }
+    ConstructionText result;
+    result.kind = tokens[0].text;
+    int depth = 0;
+    int start = tokens[1].position + 1;
+    for (qsizetype i = 1; i < tokens.size(); ++i) {
+        const Token &token = tokens[i];
+        if (token.type == Token::LeftParen || token.type == Token::LeftBracket) {
+            ++depth;
+        } else if (token.type == Token::RightParen || token.type == Token::RightBracket) {
+            --depth;
+            // The call's parenthesis closes before the end: point(p) + 1.
+            if (depth == 0 && i != tokens.size() - 1)
+                return std::nullopt;
+        } else if (depth == 1 && token.type == Token::Comma) {
+            result.arguments.append(text.mid(start, token.position - start).trimmed());
+            start = token.position + 1;
+        }
+    }
+    result.arguments.append(text.mid(start, tokens.last().position - start).trimmed());
+    return result;
+}
+
 } // namespace
 
 AlgebraView::AlgebraView(QQuickItem *parent)
@@ -75,6 +188,97 @@ void AlgebraView::setCalculator(Calculator *calculator)
     refresh();
 }
 
+void AlgebraView::setConstructions(const QStringList &constructions)
+{
+    if (m_constructionTexts == constructions)
+        return;
+    m_constructionTexts = constructions;
+    emit constructionsChanged();
+    refresh();
+}
+
+bool AlgebraView::isConstruction(const QString &text) const
+{
+    const std::optional<ConstructionText> split = splitConstruction(text.trimmed());
+    // A function of the user's by that name is theirs.
+    return split && !(m_calculator && m_calculator->environment().isFunction(split->kind));
+}
+
+QString AlgebraView::constructionError(const QString &text) const
+{
+    return build(text.trimmed()).error;
+}
+
+AlgebraView::Construction AlgebraView::build(const QString &text) const
+{
+    Construction c;
+    c.text = text;
+    try {
+        const std::optional<ConstructionText> split = splitConstruction(text);
+        if (!split)
+            throw CalcError{tr("Constructions are point(p), line(p, q), plane(p, q, r), span(u) and span(u, w)"), 0};
+        c.kind = split->kind;
+        const QStringList &arguments = split->arguments;
+        const auto [fewest, most] = c.kind == u"point"_s  ? std::pair{1, 1}
+                                    : c.kind == u"line"_s ? std::pair{2, 2}
+                                    : c.kind == u"plane"_s ? std::pair{3, 3}
+                                                           : std::pair{1, 2};
+        if (arguments.size() < fewest || arguments.size() > most || arguments.contains(QString())) {
+            throw CalcError{fewest == most ? tr("%1 takes %n point(s)", nullptr, fewest).arg(c.kind)
+                                           : tr("span takes one or two vectors"),
+                            0};
+        }
+        if (!m_calculator)
+            throw CalcError{QString(), 0};
+        Environment &env = m_calculator->environment();
+        for (const QString &argument : arguments) {
+            const Value value = parseExpression(argument, env.callPredicate())->evaluate(env);
+            if (!value.isVector() || (value.size() != 2 && value.size() != 3) || value.hasUnit())
+                throw CalcError{tr("%1 is not a vector of two or three numbers").arg(argument), 0};
+            if (!c.points.isEmpty() && value.size() != c.size)
+                throw CalcError{tr("The vectors of %1 differ in length").arg(c.kind), 0};
+            c.size = int(value.size());
+            Point p{value.at(0), value.at(1), c.size == 3 ? value.at(2) : 0};
+            if (!std::isfinite(p[0] + p[1] + p[2]))
+                throw CalcError{tr("%1 is not finite").arg(argument), 0};
+            c.points.append(p);
+        }
+        const double tiny = 1e-12;
+        if (c.kind == u"point"_s) {
+            c.info = pointText(c.points[0], c.size);
+        } else if (c.kind == u"line"_s) {
+            const Point d = c.points[1] - c.points[0];
+            if (length(d) < tiny)
+                throw CalcError{tr("The points of a line need to differ"), 0};
+            c.info = tr("through %1, along %2").arg(pointText(c.points[0], c.size), pointText(d, c.size));
+        } else if (c.kind == u"plane"_s) {
+            if (c.size != 3)
+                throw CalcError{tr("A plane needs points of three numbers"), 0};
+            const Point n = cross(c.points[1] - c.points[0], c.points[2] - c.points[0]);
+            if (length(n) < tiny)
+                throw CalcError{tr("The points of a plane must not lie on one line"), 0};
+            c.info = equation(n, dot(n, c.points[0]));
+        } else {
+            for (const Point &p : std::as_const(c.points)) {
+                if (length(p) < tiny)
+                    throw CalcError{tr("span needs vectors other than zero"), 0};
+            }
+            const bool two = c.points.size() == 2 && length(cross(c.points[0], c.points[1])) > tiny;
+            if (!two)
+                c.info = tr("the line along %1").arg(pointText(c.points[0], c.size));
+            else if (c.size == 2)
+                c.info = tr("the whole plane");
+            else
+                c.info = equation(cross(c.points[0], c.points[1]), 0);
+        }
+    } catch (const CalcError &error) {
+        c.error = error.message;
+        c.info = error.message;
+        c.points.clear();
+    }
+    return c;
+}
+
 void AlgebraView::setMode(const QString &mode)
 {
     if (m_mode == mode)
@@ -92,7 +296,10 @@ bool AlgebraView::threeD() const
     if (m_mode == u"2d"_s)
         return false;
     return std::any_of(m_objects.cbegin(), m_objects.cend(),
-                       [](const Object &object) { return object.shown && object.size == 3; });
+                       [](const Object &object) { return object.shown && object.size == 3; })
+           || std::any_of(m_constructions.cbegin(), m_constructions.cend(), [](const Construction &c) {
+                  return c.shown && c.error.isEmpty() && c.size == 3;
+              });
 }
 
 void AlgebraView::setShown(const QString &name, bool shown)
@@ -135,10 +342,6 @@ void AlgebraView::refresh()
                 finite = finite && std::isfinite(value.at(i));
             if (!finite)
                 continue;
-            if (!m_colorIndex.contains(name))
-                m_colorIndex.insert(name, int(m_colorIndex.size()));
-            object.color = m_colors.isEmpty() ? QColor(0x1b, 0x7c, 0xed)
-                                              : m_colors[m_colorIndex.value(name) % m_colors.size()];
             object.shown = !m_hidden.contains(name);
             object.plain = m_calculator->isPlainValue(name);
             objects.append(object);
@@ -147,6 +350,14 @@ void AlgebraView::refresh()
     std::sort(objects.begin(), objects.end(), [](const Object &a, const Object &b) {
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
     });
+    // Colors in the order names come, and for names that come at once in
+    // the order they are listed, so the same steps give the same colors.
+    for (Object &object : objects) {
+        if (!m_colorIndex.contains(object.name))
+            m_colorIndex.insert(object.name, int(m_colorIndex.size()));
+        object.color = m_colors.isEmpty() ? QColor(0x1b, 0x7c, 0xed)
+                                          : m_colors[m_colorIndex.value(object.name) % m_colors.size()];
+    }
 
     // Something new, unless it is being dragged into being, is brought
     // into view.
@@ -156,8 +367,20 @@ void AlgebraView::refresh()
     bool added = false;
     for (const Object &object : std::as_const(objects))
         added = added || !before.contains(object.name);
+    QList<Construction> constructions;
+    for (const QString &text : std::as_const(m_constructionTexts)) {
+        Construction c = build(text);
+        if (!m_colorIndex.contains(text))
+            m_colorIndex.insert(text, int(m_colorIndex.size()));
+        c.color = m_colors.isEmpty() ? QColor(0x1b, 0x7c, 0xed) : m_colors[m_colorIndex.value(text) % m_colors.size()];
+        c.shown = !m_hidden.contains(text);
+        added = added || !std::any_of(m_constructions.cbegin(), m_constructions.cend(),
+                                      [&text](const Construction &old) { return old.text == text; });
+        constructions.append(c);
+    }
     const bool was3D = threeD();
     m_objects = objects;
+    m_constructions = constructions;
 
     m_objectList.clear();
     const bool space = threeD();
@@ -188,6 +411,20 @@ void AlgebraView::refresh()
             {u"info"_s, info},
         });
     }
+    for (const Construction &c : std::as_const(m_constructions)) {
+        m_objectList.append(QVariantMap{
+            {u"name"_s, c.text},
+            {u"text"_s, QString()},
+            {u"kind"_s, u"construction"_s},
+            {u"size"_s, c.size},
+            {u"color"_s, c.color},
+            {u"shown"_s, c.shown},
+            {u"plain"_s, false},
+            {u"drawn"_s, c.error.isEmpty() && (c.size == 2 || space)},
+            {u"info"_s, c.info},
+            {u"error"_s, c.error},
+        });
+    }
     emit objectsChanged();
     if (m_gesture != Gesture::Drag && (!m_fitted || added || was3D != space))
         fit();
@@ -210,8 +447,7 @@ QList<AlgebraView::Tip> AlgebraView::tips() const
             for (int r = 0; r < object.size; ++r)
                 tip.point[r] = object.matrix ? object.value.at(r, c) : object.value.at(r);
             tip.color = object.color;
-            // Only the plane's arrows move with the pointer.
-            tip.plain = object.plain && !space;
+            tip.plain = object.plain;
             result.append(tip);
         }
     }
@@ -243,8 +479,13 @@ QPointF AlgebraView::toPixel(double x, double y, double z) const
     double screen[2] = {0, 0};
     for (int r = 0; r < 2; ++r)
         screen[r] = rows.r[r][0] * u[0] + rows.r[r][1] * u[1] + rows.r[r][2] * u[2];
-    const double s = std::min(width(), height()) * 0.42 / m_extent * m_zoom3D;
+    const double s = scale3D();
     return {width() / 2 + screen[0] * s, height() / 2 - screen[1] * s};
+}
+
+double AlgebraView::scale3D() const
+{
+    return std::min(width(), height()) * 0.42 / m_extent * m_zoom3D;
 }
 
 QPointF AlgebraView::fromPixel(QPointF pixel) const
@@ -289,6 +530,19 @@ void AlgebraView::fit()
                 if (a < 2) {
                     low[a] = std::min(low[a], point[a]);
                     high[a] = std::max(high[a], point[a]);
+                }
+            }
+        }
+    }
+    for (const Construction &c : std::as_const(m_constructions)) {
+        if (!c.shown || (c.size == 3 && !space))
+            continue;
+        for (const Point &p : c.points) {
+            for (int a = 0; a < 3; ++a) {
+                extent = std::max(extent, std::fabs(p[size_t(a)]));
+                if (a < 2) {
+                    low[a] = std::min(low[a], p[size_t(a)]);
+                    high[a] = std::max(high[a], p[size_t(a)]);
                 }
             }
         }
@@ -338,35 +592,95 @@ void AlgebraView::zoomOut()
     zoomAt(0.8, QPointF(width() / 2, height() / 2));
 }
 
-// The tip goes where the pointer is, to a tenth of a grid step.
+// The tip goes where the pointer is, to a tenth of a grid step; in 3D it
+// moves in the plane facing the viewer through where it was.
 void AlgebraView::drag(const Tip &tip, QPointF pixel)
 {
     const auto object = std::find_if(m_objects.cbegin(), m_objects.cend(),
                                      [&tip](const Object &o) { return o.name == tip.name; });
     if (!m_calculator || object == m_objects.cend())
         return;
+    const int n = object->size;
     const double snap = gridStep() / 10;
-    const QPointF at = fromPixel(pixel);
-    const double x = std::round(at.x() / snap) * snap;
-    const double y = std::round(at.y() / snap) * snap;
-    QString text;
-    const Value &value = object->value;
-    if (tip.column < 0) {
-        text = value.rows() == 1 ? u"[%1, %2]"_s.arg(number(x), number(y)) : u"[%1; %2]"_s.arg(number(x), number(y));
+    double at[3] = {m_pressPoint[0], m_pressPoint[1], m_pressPoint[2]};
+    if (threeD()) {
+        const Rows rows = viewRows(m_azimuth, m_elevation);
+        const QPointF delta = pixel - m_pressPos;
+        const double s = scale3D();
+        for (int i = 0; i < 3; ++i)
+            at[i] += (delta.x() * rows.r[0][i] - delta.y() * rows.r[1][i]) / s;
     } else {
-        double m[2][2] = {{value.at(0, 0), value.at(0, 1)}, {value.at(1, 0), value.at(1, 1)}};
-        m[0][tip.column] = x;
-        m[1][tip.column] = y;
-        text = u"[%1, %2; %3, %4]"_s.arg(number(m[0][0]), number(m[0][1]), number(m[1][0]), number(m[1][1]));
+        const QPointF p = fromPixel(pixel);
+        at[0] = p.x();
+        at[1] = p.y();
     }
-    if (std::fabs(x - m_dragged.point[0]) < snap / 2 && std::fabs(y - m_dragged.point[1]) < snap / 2)
+    bool same = true;
+    for (int i = 0; i < n; ++i) {
+        at[i] = std::round(at[i] / snap) * snap;
+        same = same && std::fabs(at[i] - m_dragged.point[i]) < snap / 2;
+    }
+    if (same)
         return;
-    m_dragged.point[0] = x;
-    m_dragged.point[1] = y;
+    for (int i = 0; i < n; ++i)
+        m_dragged.point[i] = at[i];
+    const Value &value = object->value;
+    QString text;
+    if (tip.column < 0) {
+        QStringList parts;
+        for (int i = 0; i < n; ++i)
+            parts.append(number(at[i]));
+        text = u'[' + parts.join(value.rows() == 1 ? u", "_s : u"; "_s) + u']';
+    } else {
+        QStringList rows;
+        for (int r = 0; r < n; ++r) {
+            QStringList row;
+            for (int c = 0; c < n; ++c)
+                row.append(number(c == tip.column ? at[r] : value.at(r, c)));
+            rows.append(row.join(u", "_s));
+        }
+        text = u'[' + rows.join(u"; "_s) + u']';
+    }
     // A plain value of the environment's own changes without a new
     // result, so the view looks again itself.
     if (m_calculator->setVariable(tip.name, text).isEmpty())
         scheduleRefresh();
+}
+
+void AlgebraView::addVectorAt(QPointF pixel)
+{
+    if (!m_calculator)
+        return;
+    const double snap = gridStep() / 2;
+    QList<double> at;
+    if (threeD()) {
+        const Rows rows = viewRows(m_azimuth, m_elevation);
+        const double s = scale3D();
+        for (int i = 0; i < 3; ++i)
+            at.append(((pixel.x() - width() / 2) * rows.r[0][i] - (pixel.y() - height() / 2) * rows.r[1][i]) / s);
+    } else {
+        const QPointF p = fromPixel(pixel);
+        at = {p.x(), p.y()};
+    }
+    QStringList parts;
+    for (double v : std::as_const(at))
+        parts.append(number(std::round(v / snap) * snap));
+    // The first free of u, v, w, then v1, v2 and on.
+    auto free = [this](const QString &name) {
+        return !m_calculator->isVariable(name) && !m_calculator->environment().isFunction(name);
+    };
+    QString name;
+    for (const QString &candidate : {u"u"_s, u"v"_s, u"w"_s}) {
+        if (free(candidate)) {
+            name = candidate;
+            break;
+        }
+    }
+    for (int k = 1; name.isEmpty(); ++k) {
+        if (free(u"v%1"_s.arg(k)))
+            name = u"v%1"_s.arg(k);
+    }
+    if (m_calculator->evaluate(u"%1 = [%2]"_s.arg(name, parts.join(u", "_s))))
+        emit vectorAdded(name);
 }
 
 void AlgebraView::mousePressEvent(QMouseEvent *event)
@@ -379,6 +693,10 @@ void AlgebraView::mousePressEvent(QMouseEvent *event)
     if (tip && tip->plain) {
         m_gesture = Gesture::Drag;
         m_dragged = *tip;
+        std::copy(std::begin(tip->point), std::end(tip->point), std::begin(m_pressPoint));
+    } else if (m_addMode) {
+        m_gesture = Gesture::None;
+        addVectorAt(event->position());
     } else {
         m_gesture = threeD() ? Gesture::Rotate : Gesture::Pan;
     }
@@ -436,7 +754,7 @@ void AlgebraView::hoverMoveEvent(QHoverEvent *event)
     m_hovering = true;
     m_hoverPos = event->position();
     const std::optional<Tip> tip = tipAt(m_hoverPos);
-    setCursor(QCursor(tip && tip->plain ? Qt::OpenHandCursor : Qt::ArrowCursor));
+    setCursor(QCursor(tip && tip->plain ? Qt::OpenHandCursor : m_addMode ? Qt::CrossCursor : Qt::ArrowCursor));
     update();
 }
 
@@ -649,6 +967,7 @@ void AlgebraView::paint2D(QPainter *painter)
             paintLabel(painter, tip, origin, object.name + u'e' + Subscripts[c], object.color);
         }
     }
+    paintConstructions(painter, false);
     for (const Object &object : std::as_const(m_objects)) {
         if (!object.shown || object.matrix || object.size != 2)
             continue;
@@ -744,18 +1063,151 @@ void AlgebraView::paint3D(QPainter *painter)
             painter->setBrush(fill);
             painter->drawPolygon(QPolygonF{corner(0), corner(1), corner(3), corner(2)});
         }
+        if (n == 3)
+            paintEigenlines3D(painter, object);
         for (int c = 0; c < n; ++c) {
             const QPointF tip = toPixel(columns[c][0], columns[c][1], columns[c][2]);
             paintArrow(painter, origin, tip, object.color, 2.2);
             paintLabel(painter, tip, origin, object.name + u'e' + Subscripts[c], object.color);
         }
     }
+    paintConstructions(painter, true);
     for (const Object &object : std::as_const(m_objects)) {
         if (!object.shown || object.matrix)
             continue;
         const QPointF tip = toPixel(object.value.at(0), object.value.at(1), object.size == 3 ? object.value.at(2) : 0);
         paintArrow(painter, origin, tip, object.color, 2.6);
         paintLabel(painter, tip, origin, object.name, object.color);
+    }
+    for (const Tip &tip : tips()) {
+        if (!tip.plain)
+            continue;
+        painter->setPen(QPen(tip.color, 1.5));
+        painter->setBrush(m_backgroundColor);
+        painter->drawEllipse(toPixel(tip.point[0], tip.point[1], tip.point[2]), 3.5, 3.5);
+    }
+}
+
+// The lines of vectors a 3×3 matrix only stretches, through the origin.
+void AlgebraView::paintEigenlines3D(QPainter *painter, const Object &object)
+{
+    const Value &m = object.value;
+    // A multiple of the identity stretches every direction alike.
+    bool scalar = true;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c)
+            scalar = scalar && std::fabs(m.at(r, c) - (r == c ? m.at(0, 0) : 0)) < 1e-12;
+    }
+    if (scalar)
+        return;
+    QList<Number> values;
+    Value vectors;
+    try {
+        values = Linear::eigenvalues(m);
+        vectors = Linear::eigenvectors(m, values);
+    } catch (const CalcError &) {
+        return; // complex: no line of real vectors for those
+    }
+    QColor dashed = object.color.darker(120);
+    dashed.setAlpha(200);
+    const double reach = m_extent * 1.4;
+    QList<Point> drawn;
+    for (qsizetype k = 0; k < values.size(); ++k) {
+        const Point d = unit(Point{vectors.at(0, k), vectors.at(1, k), vectors.at(2, k)});
+        if (!std::isfinite(d[0] + d[1] + d[2]))
+            continue;
+        if (std::any_of(drawn.cbegin(), drawn.cend(), [&d](const Point &e) { return length(cross(d, e)) < 1e-9; }))
+            continue;
+        drawn.append(d);
+        painter->setPen(QPen(dashed, 1.4, Qt::DashLine));
+        const Point far = d * reach;
+        painter->drawLine(toPixel(-far[0], -far[1], -far[2]), toPixel(far[0], far[1], far[2]));
+        const Point at = d * (reach * 0.85);
+        const QPointF pixel = toPixel(at[0], at[1], at[2]);
+        paintLabel(painter, pixel, toPixel(0, 0, 0), u"λ = %1"_s.arg(number(values[k])), dashed);
+    }
+}
+
+void AlgebraView::paintConstructions(QPainter *painter, bool space)
+{
+    auto pixel = [&](const Point &p) { return toPixel(p[0], p[1], space ? p[2] : 0); };
+    // Lines and planes are drawn around the point of them nearest the
+    // middle of the view, out to its edges or the axes' ends.
+    const Point middle = space ? Point{0, 0, 0} : Point{m_center.x(), m_center.y(), 0};
+    const double reach = space ? m_extent * 1.5 : std::hypot(width(), height()) / m_scale;
+    const QRectF bounds(0, 0, width(), height());
+    for (const Construction &c : std::as_const(m_constructions)) {
+        if (!c.shown || !c.error.isEmpty() || (c.size == 3 && !space))
+            continue;
+        const QColor color = c.color;
+        QColor fill = color;
+        fill.setAlpha(45);
+        QColor edge = color;
+        edge.setAlpha(170);
+        auto label = [&](const Point &at, const Point &away) {
+            const QPointF p = pixel(at);
+            if (bounds.contains(p))
+                paintLabel(painter, p, pixel(away), c.text, color);
+        };
+        auto line = [&](const Point &through, const Point &direction) {
+            const Point d = unit(direction);
+            const Point m = through + d * dot(middle - through, d);
+            painter->setPen(QPen(color, 1.8));
+            painter->drawLine(pixel(m - d * reach), pixel(m + d * reach));
+            const Point at = m + d * (space ? reach * 0.8 : reach * 0.15);
+            label(at, at + Point{-d[1], d[0], 0});
+        };
+        auto plane = [&](const Point &through, const Point &a, const Point &b) {
+            const Point n = unit(cross(a, b));
+            const Point u = unit(a);
+            const Point w = cross(n, u);
+            const Point m = middle - n * dot(middle - through, n);
+            const double r = m_extent;
+            const Point corners[4] = {m - u * r - w * r, m + u * r - w * r, m + u * r + w * r, m - u * r + w * r};
+            painter->setPen(QPen(edge, 1));
+            painter->setBrush(fill);
+            painter->drawPolygon(QPolygonF{pixel(corners[0]), pixel(corners[1]), pixel(corners[2]), pixel(corners[3])});
+            // A few lines across, so it reads as a surface.
+            QColor faint = color;
+            faint.setAlpha(70);
+            painter->setPen(QPen(faint, 1));
+            for (int k = 1; k < 4; ++k) {
+                const double t = -r + 2 * r * k / 4;
+                painter->drawLine(pixel(m + u * t - w * r), pixel(m + u * t + w * r));
+                painter->drawLine(pixel(m - u * r + w * t), pixel(m + u * r + w * t));
+            }
+            label(corners[2], m);
+        };
+        auto dotAt = [&](const Point &p) {
+            painter->setPen(QPen(m_backgroundColor, 1.5));
+            painter->setBrush(color);
+            painter->drawEllipse(pixel(p), 4.5, 4.5);
+        };
+        if (c.kind == u"point"_s) {
+            dotAt(c.points[0]);
+            label(c.points[0], c.points[0] + Point{-1, -1, 0});
+        } else if (c.kind == u"line"_s) {
+            line(c.points[0], c.points[1] - c.points[0]);
+            dotAt(c.points[0]);
+            dotAt(c.points[1]);
+        } else if (c.kind == u"plane"_s) {
+            plane(c.points[0], c.points[1] - c.points[0], c.points[2] - c.points[0]);
+            for (const Point &p : c.points)
+                dotAt(p);
+        } else if (c.points.size() == 2 && length(cross(c.points[0], c.points[1])) > 1e-12) {
+            if (space) {
+                plane({0, 0, 0}, c.points[0], c.points[1]);
+            } else {
+                // Two independent vectors of the plane span all of it.
+                QColor all = color;
+                all.setAlpha(25);
+                painter->fillRect(bounds, all);
+                painter->setPen(color);
+                painter->drawText(bounds.adjusted(10, 8, -10, -8), Qt::AlignLeft | Qt::AlignTop, c.text);
+            }
+        } else {
+            line({0, 0, 0}, c.points[0]);
+        }
     }
 }
 

@@ -6,6 +6,7 @@ qt_add_qml_module(reckon_core
     VERSION 1.0
     SOURCES
         core/Number.h
+        core/Units.h core/Units.cpp
         core/Value.h core/Value.cpp
         core/Linear.h core/Linear.cpp
         core/Lexer.h core/Lexer.cpp
@@ -20,6 +21,7 @@ qt_add_qml_module(reckon_core
         core/Axes.h core/Axes.cpp
         core/Colormap.h core/Colormap.cpp
         core/Contours.h core/Contours.cpp
+        core/CurveShape.h core/CurveShape.cpp
         core/Figure.h core/Figure.cpp
         core/ScriptEngine.h core/ScriptEngine.cpp
         core/ScriptLibrary.h core/ScriptLibrary.cpp
@@ -53,6 +55,7 @@ qt_add_qml_module(reckon_ui
         qml/MatrixGrid.qml
         qml/AlgebraPane.qml
         qml/Editor.qml
+        qml/BitField.qml
         qml/Keypad.qml
         qml/KeypadButton.qml
         qml/SidePanel.qml
@@ -75,6 +78,7 @@ qt_add_qml_module(reckon_ui
         ui/Clipboard.h
         ui/Fonts.h ui/Fonts.cpp
     RESOURCES
+        icons/binary.svg
         icons/book-open.svg
         icons/box.svg
         icons/braces.svg
@@ -104,6 +108,7 @@ qt_add_qml_module(reckon_ui
         icons/settings.svg
         icons/sigma.svg
         icons/square-function.svg
+        icons/table.svg
         icons/trash-2.svg
         icons/variable.svg
         icons/x.svg

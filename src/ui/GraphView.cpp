@@ -3,6 +3,7 @@
 #include "PlotStyle.h"
 #include "core/Calculator.h"
 #include "core/Colormap.h"
+#include "core/Contours.h"
 #include "core/Environment.h"
 
 #include <QFontMetricsF>
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
 
 using namespace Qt::StringLiterals;
 
@@ -272,10 +274,133 @@ bool GraphView::fitting() const
     return m_axes && m_axes->fitted();
 }
 
+void GraphView::sampleParameter(Curve &curve, const CurveShape &shape, const QVariantMap &map)
+{
+    curve.data = true;
+    if (!m_calculator)
+        return;
+    Environment &env = m_calculator->environment();
+    try {
+        QList<ExprPtr> parts;
+        for (const QString &part : shape.parts)
+            parts.append(parseExpression(part, env.callPredicate()));
+        // The ends, as expressions: 2pi, or 4 pi for two turns.
+        auto bound = [&](const QString &key, Number fallback) {
+            const QString text = map.value(key).toString().trimmed();
+            if (text.isEmpty())
+                return fallback;
+            const Number value = env.evaluateWith(parseExpression(text, env.callPredicate()), {}).number();
+            if (!std::isfinite(value))
+                throw CalcError{u"The range of %1 needs finite ends"_s.arg(shape.parameters.first()), 0};
+            return value;
+        };
+        const Number from = bound(u"from"_s, 0);
+        const Number to = bound(u"to"_s, env.fromRadians(2 * std::numbers::pi));
+        if (!(to > from))
+            throw CalcError{u"%1 needs to go from less to more"_s.arg(shape.parameters.first()), 0};
+        constexpr int Samples = 2000;
+        curve.points.reserve(Samples + 1);
+        for (int i = 0; i <= Samples; ++i) {
+            const Number t = from + (to - from) * i / Samples;
+            QHash<QString, Value> frame;
+            for (const QString &name : shape.parameters) {
+                if (name != u"r"_s)
+                    frame.insert(name, t);
+            }
+            auto at = [&](const ExprPtr &expr) {
+                try {
+                    return env.evaluateWith(expr, frame).number();
+                } catch (const CalcError &) {
+                    return std::nan("");
+                }
+            };
+            if (shape.kind == CurveShape::Parametric) {
+                curve.points.append({at(parts[0]), at(parts[1])});
+            } else {
+                const Number r = at(parts[0]);
+                const Number angle = env.toRadians(t);
+                curve.points.append({r * std::cos(angle), r * std::sin(angle)});
+            }
+        }
+        // Nothing at all to draw is most likely a mistake to show.
+        if (std::none_of(curve.points.cbegin(), curve.points.cend(),
+                         [](QPointF p) { return std::isfinite(p.x()) && std::isfinite(p.y()); })) {
+            for (const ExprPtr &part : parts) {
+                QHash<QString, Value> frame;
+                for (const QString &name : shape.parameters)
+                    frame.insert(name, from);
+                env.evaluateWith(part, frame).number();
+            }
+        }
+    } catch (const CalcError &error) {
+        curve.error = error.message;
+        curve.points.clear();
+    }
+}
+
+const QList<QPolygonF> &GraphView::implicitLines(const Curve &curve) const
+{
+    const QRectF view(QPointF(m_xMin, m_yMin), QPointF(m_xMax, m_yMax));
+    const QSize size{int(width()), int(height())};
+    if (curve.implicitView == view && curve.implicitSize == size)
+        return curve.implicitLines;
+    curve.implicitView = view;
+    curve.implicitSize = size;
+    curve.implicitLines.clear();
+    if (!curve.implicit || !m_calculator || size.isEmpty())
+        return curve.implicitLines;
+    Environment &env = m_calculator->environment();
+    auto f = [&](qreal x, qreal y) {
+        try {
+            return env.evaluateWith(curve.implicit, {{u"x"_s, Value(x)}, {u"y"_s, Value(y)}}).number();
+        } catch (const CalcError &) {
+            return std::nan("");
+        }
+    };
+    // A cell every few pixels, a little past the edges.
+    constexpr int Cell = 4;
+    const int columns = size.width() / Cell + 3;
+    const int rows = size.height() / Cell + 3;
+    const qreal dx = (m_xMax - m_xMin) / (columns - 3);
+    const qreal dy = (m_yMax - m_yMin) / (rows - 3);
+    Contours::Grid grid;
+    for (int c = 0; c < columns; ++c)
+        grid.x.append(m_xMin + (c - 1) * dx);
+    for (int r = 0; r < rows; ++r)
+        grid.y.append(m_yMin + (r - 1) * dy);
+    grid.z.reserve(qsizetype(columns) * rows);
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < columns; ++c)
+            grid.z.append(f(grid.x[c], grid.y[r]));
+    }
+    // Where f only changes sign, at a pole as 1/x = y has, the line is
+    // not a curve: there f is not near zero, compared with how much it
+    // changes across a cell.
+    for (const QPolygonF &line : Contours::lines(grid, 0)) {
+        QPolygonF part;
+        for (const QPointF &p : line) {
+            const qreal value = f(p.x(), p.y());
+            const qreal change = std::max(std::fabs(f(p.x() + dx, p.y()) - value),
+                                          std::fabs(f(p.x(), p.y() + dy) - value));
+            if (std::isfinite(value) && std::fabs(value) <= change) {
+                part.append(p);
+                continue;
+            }
+            if (part.size() > 1)
+                curve.implicitLines.append(part);
+            part.clear();
+        }
+        if (part.size() > 1)
+            curve.implicitLines.append(part);
+    }
+    return curve.implicitLines;
+}
+
 void GraphView::compile()
 {
     m_compiled.clear();
     QStringList errors;
+    QStringList shapes;
     auto parse = [this](Curve &curve) {
         if (curve.expression.isEmpty() || !m_calculator)
             return;
@@ -289,10 +414,22 @@ void GraphView::compile()
     for (const QVariant &variant : std::as_const(m_curves)) {
         const QVariantMap map = variant.toMap();
         Curve curve;
-        curve.expression = map.value(u"expression"_s).toString().trimmed();
+        const QString text = map.value(u"expression"_s).toString().trimmed();
+        const CurveShape shape = curveShape(text);
+        shapes.append(shape.name());
+        curve.shape = shape.kind;
         curve.color = map.value(u"color"_s).value<QColor>();
         curve.visible = map.value(u"visible"_s, true).toBool();
-        parse(curve);
+        if (shape.kind == CurveShape::Function) {
+            curve.expression = shape.parts.first();
+            parse(curve);
+        } else if (shape.kind == CurveShape::Implicit) {
+            curve.expression = shape.parts.first();
+            parse(curve);
+            curve.implicit = std::exchange(curve.expr, nullptr);
+        } else {
+            sampleParameter(curve, shape, map);
+        }
         errors.append(curve.error);
         m_compiled.append(curve);
     }
@@ -376,10 +513,13 @@ void GraphView::compile()
             m_compiled.append(curve);
         }
     }
-    if (m_errors != errors) {
+    if (m_errors != errors || m_shapes != shapes) {
         m_errors = errors;
+        m_shapes = shapes;
         emit errorsChanged();
     }
+    ++m_revision;
+    emit revisionChanged();
     update();
 }
 
@@ -695,6 +835,51 @@ Number GraphView::sample(const Curve &curve, qreal x) const
     }
 }
 
+QVariantMap GraphView::table(const QString &start, const QString &step, int count) const
+{
+    QVariantMap result;
+    if (!m_calculator)
+        return result;
+    Environment &env = m_calculator->environment();
+    Number from = 0;
+    Number by = 1;
+    try {
+        auto number = [&](const QString &text, Number fallback) {
+            return text.trimmed().isEmpty()
+                       ? fallback
+                       : env.evaluateWith(parseExpression(text, env.callPredicate()), {}).number();
+        };
+        from = number(start, 0);
+        by = number(step, 1);
+        if (!std::isfinite(from) || !std::isfinite(by) || by == 0)
+            throw CalcError{u"The table needs a finite start and a step other than 0"_s, 0};
+    } catch (const CalcError &error) {
+        result.insert(u"error"_s, error.message);
+        return result;
+    }
+    // Only the Graph tab's own curves, which come first.
+    QVariantList columns;
+    for (qsizetype i = 0; i < m_curves.size() && i < m_compiled.size(); ++i) {
+        const Curve &curve = m_compiled[i];
+        if (curve.visible && curve.shape == CurveShape::Function && curve.expr)
+            columns.append(int(i));
+    }
+    // Six digits, which fit a column.
+    auto text = [](Number v) { return std::isfinite(v) ? QString::number(v, 'g', 6) : u"—"_s; };
+    QVariantList rows;
+    for (int k = 0; k < count; ++k) {
+        const Number x = from + k * by;
+        QStringList row{text(x)};
+        for (const QVariant &column : std::as_const(columns))
+            row.append(text(sample(m_compiled[column.toInt()], x)));
+        rows.append(row);
+    }
+    result.insert(u"columns"_s, columns);
+    result.insert(u"rows"_s, rows);
+    result.insert(u"error"_s, QString());
+    return result;
+}
+
 QVariantList GraphView::valuesAt(qreal x) const
 {
     QVariantList values;
@@ -907,6 +1092,18 @@ void GraphView::paintCurves(QPainter *painter)
     };
     auto finite = [](QPointF pixel) { return std::isfinite(pixel.x()) && std::isfinite(pixel.y()); };
     for (const Curve &curve : std::as_const(m_compiled)) {
+        if (curve.visible && curve.implicit) {
+            QPainterPath path;
+            for (const QPolygonF &line : implicitLines(curve)) {
+                path.moveTo(toPixel(line.first()));
+                for (qsizetype k = 1; k < line.size(); ++k)
+                    path.lineTo(toPixel(line[k]));
+            }
+            painter->setPen(QPen(ink(curve.color), curve.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(path);
+            continue;
+        }
         if (!curve.visible || (!curve.data && !curve.expr))
             continue;
         const QColor color = ink(curve.color);
@@ -989,6 +1186,11 @@ void GraphView::paintCurves(QPainter *painter)
                     continue;
                 }
                 const QPointF at = bounded(pixel);
+                // A parametric curve's leap across the view, as tan has,
+                // is not drawn.
+                if (curve.shape != CurveShape::Function && penDown
+                    && QLineF(last, at).length() > 2 * (width() + height()))
+                    penDown = false;
                 if (curve.kind == Axes::Kind::Stem) {
                     const qreal base = toPixelY(curve.baseline);
                     path.moveTo(at.x(), std::isfinite(base) ? qBound(-limit, base, limit) : height() + 1);
@@ -1298,6 +1500,27 @@ void GraphView::paintHover(QPainter *painter)
                 } else {
                     lines.append(u"(%1, %2)"_s.arg(number(nearest->x()), number(nearest->y())));
                 }
+                colors.append(color);
+            }
+            continue;
+        }
+        if (curve.implicit) {
+            // The point of its lines nearest the pointer.
+            qreal best = HoverReach * HoverReach;
+            std::optional<QPointF> nearest;
+            for (const QPolygonF &line : implicitLines(curve)) {
+                for (const QPointF &p : line) {
+                    const QPointF d = toPixel(p) - m_hoverPos;
+                    const qreal distance = d.x() * d.x() + d.y() * d.y();
+                    if (distance < best) {
+                        best = distance;
+                        nearest = p;
+                    }
+                }
+            }
+            if (nearest) {
+                dot(toPixel(*nearest), color);
+                lines.append(u"(%1, %2)"_s.arg(number(nearest->x()), number(nearest->y())));
                 colors.append(color);
             }
             continue;

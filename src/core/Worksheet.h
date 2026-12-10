@@ -32,8 +32,12 @@ public:
         // defines, known even when it does not evaluate.
         QStringList names;
         bool definesFunction = false;
+        // v(2) = 5: changes the v of the entries before it.
+        bool indexed = false;
 
         Value value;
+        // [V, D] = eig(A): each name's value; `value` is the first.
+        QHash<QString, Value> values;
         QString error;
         int errorPosition = -1;
         QString definition; // `f(x) = body` as shown, for a definition
@@ -87,6 +91,9 @@ public:
     // A definition's parameters, none for anything else.
     static QStringList parametersOf(const QString &source);
 
+    // What entry `index` gives `name`: one of several outputs, or its value.
+    Value valueOf(int index, const QString &name) const;
+
     // The indexes of the entries assigning or defining `name`.
     QList<int> definersOf(const QString &name) const;
 
@@ -105,7 +112,13 @@ public:
     bool isEvaluating() const override { return !m_stack.isEmpty(); }
 
 private:
-    static void analyze(Entry &entry);
+    // From the source, what the entry defines. v(k) = 5 assigns to v when
+    // an entry before `index`, or the environment, has v as a variable,
+    // and otherwise defines a function v.
+    void analyze(Entry &entry, int index) const;
+    static void analyzeSource(Entry &entry, const std::function<bool(const QString &)> &isVariableBefore);
+    // The entry before `index` defining `name`, or -1.
+    int definerBefore(const QString &name, int index) const;
     static bool canBind(const QString &name);
     void reindex();
     QHash<QString, int> ownerIds() const;

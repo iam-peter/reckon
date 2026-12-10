@@ -7,6 +7,7 @@
 #include "ui/GraphView.h"
 
 #include <QDir>
+#include <QPainter>
 #include <QGuiApplication>
 #include <QStyleHints>
 #include <QQmlApplicationEngine>
@@ -104,6 +105,83 @@ private slots:
         graph.setRange(0, 0.05, 0, 1000);
         QCOMPARE(graph.xStep(), 0.01);
         QCOMPARE(graph.yStep(), 200.0);
+    }
+
+    void graphDrawsCurvesOfEveryShape()
+    {
+        Calculator calc;
+        GraphView graph;
+        graph.setCalculator(&calc);
+        graph.setSize({400, 400});
+        graph.setRange(-10, 10, -10, 10);
+        graph.setProperty("backgroundColor", QColor(Qt::white));
+        auto curve = [](const QString &expression, const QString &color, const QString &from = {},
+                        const QString &to = {}) {
+            return QVariantMap{{u"expression"_s, expression}, {u"color"_s, color}, {u"visible"_s, true},
+                               {u"from"_s, from}, {u"to"_s, to}};
+        };
+        graph.setCurves({curve(u"y = 8"_s, u"#000000"_s), curve(u"(3cos(t), 3sin(t))"_s, u"#ff0000"_s),
+                         curve(u"r = 5"_s, u"#00ff00"_s, u"0"_s, u"pi"_s), curve(u"x^2 + y^2 = 49"_s, u"#0000ff"_s),
+                         curve(u"1/x = y"_s, u"#ff00ff"_s)});
+        QCOMPARE(graph.shapes(),
+                 (QStringList{u"function"_s, u"parametric"_s, u"polar"_s, u"implicit"_s, u"implicit"_s}));
+        QCOMPARE(graph.errors(), QStringList(5));
+        QImage image(400, 400, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        graph.paint(&painter);
+        painter.end();
+        // Whether a color is drawn within a few pixels of (x, y).
+        auto drawnNear = [&image](qreal x, qreal y, QColor color) {
+            const int px = qRound((x + 10) / 20 * 400);
+            const int py = qRound((10 - y) / 20 * 400);
+            for (int dy = -3; dy <= 3; ++dy) {
+                for (int dx = -3; dx <= 3; ++dx) {
+                    const QColor c = image.pixelColor(px + dx, py + dy);
+                    if (std::abs(c.red() - color.red()) + std::abs(c.green() - color.green())
+                            + std::abs(c.blue() - color.blue()) < 60)
+                        return true;
+                }
+            }
+            return false;
+        };
+        QVERIFY(drawnNear(-4, 8, Qt::black));
+        QVERIFY(drawnNear(0, 3, Qt::red));
+        QVERIFY(drawnNear(-3, 0, Qt::red));
+        // Half a turn: the top of the circle, not the bottom.
+        QVERIFY(drawnNear(0, 5, Qt::green));
+        QVERIFY(!drawnNear(0, -5, Qt::green));
+        QVERIFY(drawnNear(7, 0, Qt::blue));
+        QVERIFY(drawnNear(0, -7, Qt::blue));
+        QVERIFY(drawnNear(2, 0.5, Qt::magenta));
+        QVERIFY(drawnNear(-0.5, -2, Qt::magenta));
+        // Not the jump across the pole at x = 0.
+        QVERIFY(!drawnNear(0, 5.5, Qt::magenta));
+        QVERIFY(!drawnNear(0, -5.5, Qt::magenta));
+        // A table has the curves y = f(x) only.
+        QVariantMap table = graph.table(u"-1"_s, u"1/2"_s, 3);
+        QCOMPARE(table.value(u"columns"_s).toList(), QVariantList{0});
+        QCOMPARE(table.value(u"rows"_s).toList(),
+                 (QVariantList{QStringList{u"-1"_s, u"8"_s}, QStringList{u"-0.5"_s, u"8"_s},
+                               QStringList{u"0"_s, u"8"_s}}));
+        graph.setCurves({curve(u"1/x"_s, u"#000000"_s), curve(u"sqrt(x)"_s, u"#000000"_s)});
+        table = graph.table(u"0"_s, u"pi"_s, 2);
+        QCOMPARE(table.value(u"rows"_s).toList(),
+                 (QVariantList{QStringList{u"0"_s, u"—"_s, u"0"_s},
+                               QStringList{u"3.14159"_s, u"0.31831"_s, u"1.77245"_s}}));
+        QCOMPARE(graph.table(u"0"_s, u"0"_s, 2).value(u"error"_s).toString(),
+                 u"The table needs a finite start and a step other than 0"_s);
+        QVERIFY(!graph.table(u"("_s, u"1"_s, 2).value(u"error"_s).toString().isEmpty());
+        // Mistakes in a range or an expression are shown.
+        graph.setCurves({curve(u"cos(t), sin(t)"_s, u"#ff0000"_s, u"2"_s, u"1"_s), curve(u"x^2 + = 1"_s, u"#000000"_s)});
+        QCOMPARE(graph.errors().size(), 2);
+        QVERIFY(!graph.errors()[0].isEmpty());
+        QVERIFY(!graph.errors()[1].isEmpty());
+        // What a curve is drawn over is not counted as a variable of the user's.
+        calc.evaluate(u"t = 4"_s);
+        calc.setCurveExpressions({u"cos(t), sin(t)"_s});
+        QCOMPARE(calc.replaceInCurve(u"cos(t), a sin(t)"_s, u"t"_s, u"4"_s), u"cos(t), a sin(t)"_s);
+        QCOMPARE(calc.replaceInCurve(u"a x"_s, u"a"_s, u"4"_s), u"(4) x"_s);
     }
 
     void loadsWithoutWarnings()
@@ -211,7 +289,7 @@ private slots:
         QTRY_COMPARE(graph->property("curves").toList().size(), 2);
 
         // A few more for the pictures: the calculator, the graph, the script.
-        for (const QString &expression : {u"f(x) = x^2 - 3x + 2"_s, u"f(4)"_s, u"sqrt(2) pi"_s,
+        for (const QString &expression : {u"f(x) = x^2 - 3x + 2"_s, u"f(4)"_s, u"pi sqrt(2)"_s,
                                           u"0xFF and 0b1111"_s, u"12!"_s, u"average(3, 5, 8)"_s}) {
             type(window, expression);
             QTest::keyClick(window, Qt::Key_Return);
@@ -222,6 +300,29 @@ private slots:
         QTRY_COMPARE(preview->property("text").toString(), u"10.6666666666667"_s);
         screenshot(window, u"main"_s);
         QTest::keyClick(window, Qt::Key_Escape);
+
+        // The bit field: the bits of what is typed, which clicks flip.
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+        auto *bitField = window->findChild<QQuickItem *>(u"bitField"_s);
+        QVERIFY(bitField);
+        QTRY_VERIFY(bitField->isVisible());
+        type(window, u"0xF0"_s);
+        QTRY_COMPARE(bitField->property("bits").toString(), QString(56, u'0') + u"11110000"_s);
+        QQuickItem *bit0 = nullptr;
+        for (QQuickItem *item : itemsUnder(bitField)) {
+            if (item->objectName() == u"bit0"_s)
+                bit0 = item;
+        }
+        QVERIFY(bit0);
+        QTRY_VERIFY(bit0->width() > 0);
+        QTest::mouseClick(window, Qt::LeftButton, {}, bit0->mapToScene({bit0->width() / 2, bit0->height() / 2}).toPoint());
+        QTRY_COMPARE(editor->property("text").toString(), u"241"_s);
+        QCOMPARE(bitField->property("bits").toString(), QString(56, u'0') + u"11110001"_s);
+        QTest::qWait(50);
+        screenshot(window, u"bits"_s);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(!bitField->isVisible());
 
         // The View menu's shortcuts pick the tab, one at a time.
         QTest::keyClick(window, Qt::Key_G, Qt::ControlModifier);
@@ -251,6 +352,34 @@ private slots:
         QTRY_COMPARE(graph->property("curves").toList().size(), 3);
         QCOMPARE(graph->property("curves").toList()[2].toMap().value(u"expression"_s).toString(), u"f(x)"_s);
         screenshot(window, u"graph"_s);
+
+        // Curves of other shapes, and a table of values beside them.
+        const QVariantList ownGraph = graph->property("curves").toList();
+        QVERIFY(QMetaObject::invokeMethod(graphPane, "clear"));
+        for (const QString &expression : {u"sin(x)"_s, u"(2cos(3t), 2sin(2t))"_s, u"r = 4 - 2sin(θ)"_s,
+                                          u"x^2 / 9 + y^2 / 4 = 9"_s})
+            QVERIFY(QMetaObject::invokeMethod(graphPane, "addCurve", Q_ARG(QString, expression), Q_ARG(QString, QString())));
+        QObject *settings = engine.singletonInstance<QObject *>("Reckon", "AppSettings");
+        QVERIFY(settings);
+        QObject *graphSettings = settings->property("graph").value<QObject *>();
+        graphSettings->setProperty("tableStep", u"pi/8"_s);
+        graphSettings->setProperty("showTable", true);
+        QTRY_COMPARE(graph->property("shapes").toStringList(),
+                     (QStringList{u"function"_s, u"parametric"_s, u"polar"_s, u"implicit"_s}));
+        QCOMPARE(graph->property("errors").toStringList(), QStringList(4));
+        auto *valueTable = window->findChild<QQuickItem *>(u"valueTable"_s);
+        QVERIFY(valueTable);
+        QTRY_VERIFY(valueTable->isVisible() && valueTable->width() > 100);
+        QTest::qWait(50);
+        screenshot(window, u"curves"_s);
+        graphSettings->setProperty("showTable", false);
+        graphSettings->setProperty("tableStep", u"1"_s);
+        QVERIFY(QMetaObject::invokeMethod(graphPane, "clear"));
+        for (const QVariant &curve : ownGraph) {
+            const QVariantMap map = curve.toMap();
+            QVERIFY(QMetaObject::invokeMethod(graphPane, "addCurve", Q_ARG(QString, map.value(u"expression"_s).toString()),
+                                              Q_ARG(QString, map.value(u"color"_s).toString())));
+        }
 
         QTest::keyClick(window, Qt::Key_J, Qt::ControlModifier);
         QTRY_COMPARE(pages->property("currentIndex").toInt(), 2);
@@ -684,6 +813,9 @@ private slots:
         QVERIFY(object(u"v"_s).value(u"plain"_s).toBool());
         QVERIFY(!object(u"w"_s).value(u"plain"_s).toBool());
         QVERIFY(!algebra->property("threeD").toBool());
+        // Away from the side panel's buttons, which light up under it.
+        QTest::mouseMove(window, QPoint(150, window->height() - 60));
+        QTest::qWait(50);
         screenshot(window, u"algebra"_s);
         // Dragging v's tip changes v, and w follows.
         const auto at = [algebra](double x, double y) {
@@ -715,6 +847,74 @@ private slots:
         click(spaceButton);
         QTRY_VERIFY(!algebra->property("threeD").toBool());
         QVERIFY(!object(u"u"_s).value(u"drawn"_s).toBool());
+
+        // In add mode a click makes a vector, named after the free ones.
+        auto *addVectorButton = window->findChild<QQuickItem *>(u"addVectorButton"_s);
+        QVERIFY(addVectorButton);
+        click(addVectorButton);
+        QTRY_VERIFY(algebra->property("addMode").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, at(2, -1));
+        QTRY_COMPARE(valueText(u"v1"_s), u"[2, -1]"_s);
+        click(addVectorButton);
+        QTRY_VERIFY(!algebra->property("addMode").toBool());
+
+        // Constructions typed in the input line are drawn and listed.
+        auto *algebraInput = window->findChild<QQuickItem *>(u"algebraInput"_s);
+        QVERIFY(algebraInput);
+        auto *algebraPane = algebraInput->parentItem();
+        while (algebraPane && !algebraPane->property("error").isValid())
+            algebraPane = algebraPane->parentItem();
+        QVERIFY(algebraPane);
+        const auto enter = [&](const QString &text) {
+            QMetaObject::invokeMethod(algebraInput, "forceActiveFocus");
+            QTRY_VERIFY(algebraInput->hasActiveFocus());
+            QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+            type(window, text);
+            QTest::keyClick(window, Qt::Key_Return);
+        };
+        enter(u"line(v, w)"_s);
+        QTRY_COMPARE(object(u"line(v, w)"_s).value(u"kind"_s).toString(), u"construction"_s);
+        QCOMPARE(object(u"line(v, w)"_s).value(u"info"_s).toString(), u"through (1, 2), along (3, 3)"_s);
+        QCOMPARE(algebraInput->property("text").toString(), QString());
+        enter(u"point(v1)"_s);
+        QTRY_COMPARE(object(u"point(v1)"_s).value(u"info"_s).toString(), u"(2, -1)"_s);
+        enter(u"line(v, v)"_s);
+        QTRY_COMPARE(algebraPane->property("error").toString(), u"The points of a line need to differ"_s);
+        QVERIFY(object(u"line(v, v)"_s).isEmpty());
+        // They follow the vectors they are made of.
+        QVERIFY(calc->evaluate(u"v = [0; 1]"_s));
+        QTRY_COMPARE(object(u"line(v, w)"_s).value(u"info"_s).toString(), u"through (0, 1), along (1, 1)"_s);
+
+        // In space: planes, spans, a 3×3 matrix' eigenvector lines, and
+        // tips that drag in the plane facing the viewer.
+        click(spaceButton);
+        QTRY_VERIFY(algebra->property("threeD").toBool());
+        QVERIFY(calc->evaluate(u"B = [2 0 0; 0 3 1; 0 1 3]"_s));
+        enter(u"plane(u, [0, 0, 1], [1, 0, 0])"_s);
+        QTRY_COMPARE(object(u"plane(u, [0, 0, 1], [1, 0, 0])"_s).value(u"info"_s).toString(),
+                     u"2x − 3y + 2z = 2"_s);
+        enter(u"span([1, 1, 0], [0, 0, 1])"_s);
+        QTRY_COMPARE(object(u"span([1, 1, 0], [0, 0, 1])"_s).value(u"info"_s).toString(), u"x − y = 0"_s);
+        QTest::qWait(50);
+        screenshot(window, u"algebra3d"_s);
+        const auto at3 = [algebra](double x, double y, double z) {
+            QPointF pixel;
+            QMetaObject::invokeMethod(algebra, "toPixel", Q_RETURN_ARG(QPointF, pixel), Q_ARG(double, x),
+                                      Q_ARG(double, y), Q_ARG(double, z));
+            return algebra->mapToScene(pixel).toPoint();
+        };
+        const QPoint tipStart = at3(1, 2, 3);
+        QTest::mousePress(window, Qt::LeftButton, {}, tipStart);
+        for (int step = 1; step <= 8; ++step)
+            QTest::mouseMove(window, tipStart + QPoint(0, -5 * step));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, tipStart + QPoint(0, -40));
+        QTRY_VERIFY(valueText(u"u"_s) != u"[1, 2, 3]"_s);
+        // Up the screen is mostly up along z, and the tip is still under the pointer.
+        const QStringList moved = valueText(u"u"_s).mid(1).chopped(1).split(u", "_s);
+        QCOMPARE(moved.size(), 3);
+        QVERIFY(moved[2].toDouble() > 3);
+        QVERIFY((at3(moved[0].toDouble(), moved[1].toDouble(), moved[2].toDouble()) - (tipStart + QPoint(0, -40)))
+                    .manhattanLength() < 6);
 
         window->close();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.isEmpty() ? QString() : warnings.first().toString()));

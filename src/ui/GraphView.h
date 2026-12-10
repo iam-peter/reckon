@@ -3,6 +3,7 @@
 #include "core/Calculator.h"
 #include "core/Expression.h"
 #include "core/Axes.h"
+#include "core/CurveShape.h"
 
 #include <QColor>
 #include <QImage>
@@ -65,6 +66,12 @@ class GraphView : public QQuickPaintedItem
     // One entry per curve, then per series of the axes: what is wrong
     // with its expression, or empty.
     Q_PROPERTY(QStringList errors READ errors NOTIFY errorsChanged)
+    // One entry per curve: "function", "parametric", "polar" or
+    // "implicit", as its expression is written.
+    Q_PROPERTY(QStringList shapes READ shapes NOTIFY errorsChanged)
+    // Counts up each time the curves are evaluated anew, for what shows
+    // their values.
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
     Q_PROPERTY(bool hovering READ hovering NOTIFY hoverChanged)
     Q_PROPERTY(qreal hoverX READ hoverX NOTIFY hoverChanged)
 
@@ -95,6 +102,8 @@ public:
     qreal azimuth() const { return m_azimuth; }
     qreal elevation() const { return m_elevation; }
     QStringList errors() const { return m_errors; }
+    QStringList shapes() const { return m_shapes; }
+    int revision() const { return m_revision; }
     bool hovering() const { return m_hovering; }
     qreal hoverX() const { return m_hoverX; }
 
@@ -109,6 +118,11 @@ public:
     // The value of every curve at `x`, NaN where there is none; series of
     // data have none.
     Q_INVOKABLE QVariantList valuesAt(qreal x) const;
+    // A table of values of the visible curves y = f(x): x from `start`
+    // in `count` steps of `step`, both expressions such as pi/4. A map
+    // with "columns", the curves' indexes, "rows", each x and its values
+    // as text to six digits, and "error".
+    Q_INVOKABLE QVariantMap table(const QString &start, const QString &step, int count) const;
 
     void paint(QPainter *painter) override;
 
@@ -120,6 +134,7 @@ signals:
     void rangeChanged();
     void styleChanged();
     void errorsChanged();
+    void revisionChanged();
     void hoverChanged();
 
 protected:
@@ -189,7 +204,21 @@ private:
         QString edgeMode;
         QList<QColor> vertexColors;
         bool visible = true;
+        // A curve of the Graph tab that is not y = f(x): a parametric or
+        // polar one is sampled into `points` as data; an implicit one is
+        // f(x, y) = 0, its lines found anew for each view.
+        CurveShape::Kind shape = CurveShape::Function;
+        ExprPtr implicit;
+        mutable QList<QPolygonF> implicitLines;
+        mutable QRectF implicitView;
+        mutable QSize implicitSize;
     };
+
+    // Of a parametric or polar curve: from where to where t or θ goes,
+    // one turn unless the curve says.
+    void sampleParameter(Curve &curve, const CurveShape &shape, const QVariantMap &map);
+    // An implicit curve's lines in the current view.
+    const QList<QPolygonF> &implicitLines(const Curve &curve) const;
 
     void compile();
     // After the axes changed: their series, scales and the view.
@@ -259,6 +288,8 @@ private:
     QList<QColor> m_seriesColors;
     QList<Curve> m_compiled;
     QStringList m_errors;
+    QStringList m_shapes;
+    int m_revision = 0;
     qreal m_xMin = -10;
     qreal m_xMax = 10;
     qreal m_yMin = -6;

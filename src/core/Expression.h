@@ -6,6 +6,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 
 class Environment;
@@ -43,8 +44,17 @@ struct Statement
     // instead, without assigning.
     QList<AssignTarget> targets;
     ExprPtr value;
+    // v(2) = 5, A(:, 1) = [1; 2]: the one target with the elements the
+    // indexes pick replaced. `value` reads the variable as it is, so the
+    // history hands it the value from before.
+    bool indexed = false;
+    // [V, D] = eig(A): every output of the call, one for each name of
+    // `outputNames`, where ~ takes none. `targets` has the others.
+    std::function<QList<Value>(Environment &)> outputs;
+    QStringList outputNames;
 
     bool isDefinition() const { return !functionName.isEmpty(); }
+    bool isMultiple() const { return bool(outputs); }
 };
 
 // Tells the parser whether `name(` is a call or a variable times a

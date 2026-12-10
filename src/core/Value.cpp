@@ -14,8 +14,31 @@ Number Value::number(int position) const
     return m_number;
 }
 
+Value Value::scaled() const
+{
+    Value plain = elementwise(*this, [this](Number x) { return x / m_unitScale; });
+    return isLogical() ? plain.logical() : plain;
+}
+
 QString Value::source() const
 {
+    if (hasUnit()) {
+        // The SI unit, which reads back the same way.
+        QString unit;
+        static const char *symbols[7] = {"m", "kg", "s", "A", "K", "mol", "cd"};
+        QStringList above;
+        QStringList below;
+        for (size_t i = 0; i < 7; ++i) {
+            const int e = m_dimension.exponents[i];
+            const QString symbol = QLatin1StringView(symbols[i]);
+            if (e > 0)
+                above.append(e == 1 ? symbol : u"%1^%2"_s.arg(symbol).arg(e));
+            else if (e < 0)
+                below.append(e == -1 ? symbol : u"%1^%2"_s.arg(symbol).arg(-e));
+        }
+        unit = (above.isEmpty() ? u"1"_s : above.join(u'*')) + (below.isEmpty() ? QString() : u'/' + (below.size() == 1 ? below.first() : u'(' + below.join(u'*') + u')'));
+        return u"(%1 %2)"_s.arg(withDimension({}).source(), unit.contains(u'/') || unit.contains(u'*') ? u'(' + unit + u')' : unit);
+    }
     if (!m_array)
         return QString::number(m_number, 'g', 17);
     QStringList rows;

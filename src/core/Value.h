@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Number.h"
+#include "Units.h"
 
 #include <QList>
 #include <QString>
@@ -71,6 +72,32 @@ public:
         value.m_logical = m_array;
         return value;
     }
+    // A quantity's SI dimension, none for a plain number: 3 ft is 0.9144
+    // with that of a meter. Its elements are in SI units.
+    const Dimension &dimension() const { return m_dimension; }
+    bool hasUnit() const { return !m_dimension.isNone(); }
+    Value withDimension(const Dimension &dimension) const
+    {
+        Value value = *this;
+        value.m_dimension = dimension;
+        value.m_unit.clear();
+        value.m_unitScale = 1;
+        return value;
+    }
+    // 3 ft in cm: shown as a number of `unit`, which is `scale` in SI.
+    Value shownIn(const QString &unit, Number scale) const
+    {
+        Value value = *this;
+        value.m_unit = unit;
+        value.m_unitScale = scale;
+        return value;
+    }
+    // The unit it is shown in, "cm" or the SI one, "m"; empty for none.
+    QString unit() const { return m_unit.isEmpty() ? m_dimension.text() : m_unit; }
+    Number unitScale() const { return m_unitScale; }
+    // The numbers as shown in its unit, without the unit.
+    Value scaled() const;
+
     // The same elements in the shape of `other`.
     Value shapedLike(const Value &other) const
     {
@@ -80,7 +107,8 @@ public:
     // The number; an array is an error at `position`.
     Number number(int position = -1) const;
     // The value written so that reading it back gives it again: 0.1 to 17
-    // digits, an array in brackets, its rows apart by semicolons.
+    // digits, an array in brackets, its rows apart by semicolons, and a
+    // unit in parentheses with it, (9.81 m/s^2).
     QString source() const;
     // "2×3".
     QString sizeText() const;
@@ -94,6 +122,9 @@ private:
     qsizetype m_cols = 1;
     bool m_array = false;
     bool m_logical = false;
+    Dimension m_dimension;
+    QString m_unit;
+    Number m_unitScale = 1;
 };
 
 // The arrays a range or a function makes stop at this many elements.

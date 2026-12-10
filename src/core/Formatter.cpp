@@ -175,6 +175,8 @@ QList<qsizetype> shownPlaces(qsizetype n, qsizetype limit, qsizetype tail)
 
 QString formatResult(const Value &value, const NumberFormat &format, qsizetype limit)
 {
+    if (value.hasUnit())
+        return formatResult(value.scaled().withDimension({}), format, limit) + u' ' + value.unit();
     if (!value.isArray())
         return formatNumber(value.at(0), format);
     QStringList rows;
@@ -194,7 +196,8 @@ QString formatResult(const Value &value, const NumberFormat &format, qsizetype l
 QList<QStringList> formatGrid(const Value &value, const NumberFormat &format, qsizetype limit)
 {
     QList<QStringList> grid;
-    if (!value.isArray() || value.rows() < 2 || value.cols() < 1)
+    // A quantity shows with its unit, as text.
+    if (!value.isArray() || value.rows() < 2 || value.cols() < 1 || value.hasUnit())
         return grid;
     const QList<qsizetype> cols = shownPlaces(value.cols(), limit, 1);
     for (qsizetype r : shownPlaces(value.rows(), limit, 1)) {

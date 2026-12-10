@@ -8,7 +8,8 @@ import Reckon.Core
 
 // Linear algebra to look at: the vectors and matrices among the
 // variables, listed with their lengths, determinants and eigenvalues,
-// drawn as arrows and as the maps they are, and a line to define more.
+// drawn as arrows and as the maps they are, constructions over them
+// such as line(p, q), and a line to define more.
 ColumnLayout {
     id: pane
 
@@ -32,6 +33,17 @@ ColumnLayout {
         input.forceActiveFocus()
     }
 
+    function addConstruction(text: string) {
+        const list = (AppSettings.algebra.constructions ?? []).slice()
+        if (!list.includes(text))
+            list.push(text)
+        AppSettings.algebra.constructions = list
+    }
+
+    function removeConstruction(text: string) {
+        AppSettings.algebra.constructions = (AppSettings.algebra.constructions ?? []).filter(item => item !== text)
+    }
+
     PanelHeader {
         Layout.fillWidth: true
         title: qsTr("Algebra")
@@ -42,6 +54,14 @@ ColumnLayout {
             checkable: true
             checked: view.threeD
             onToggled: AppSettings.algebra.mode = checked ? "3d" : "2d"
+        }
+        IconButton {
+            objectName: "addVectorButton"
+            iconName: "plus"
+            tip: qsTr("Add vectors by clicking")
+            checkable: true
+            checked: view.addMode
+            onToggled: view.addMode = checked
         }
         IconButton { iconName: "zoom-in"; tip: qsTr("Zoom in"); onClicked: view.zoomIn() }
         IconButton { iconName: "zoom-out"; tip: qsTr("Zoom out"); onClicked: view.zoomOut() }
@@ -80,12 +100,14 @@ ColumnLayout {
 
                 required property var modelData
                 readonly property bool shown: modelData.shown
+                readonly property bool construction: modelData.kind === "construction"
+                readonly property bool failed: (modelData.error ?? "") !== ""
 
                 width: ListView.view.width
                 implicitHeight: lines.implicitHeight + 10
                 height: implicitHeight
                 // Three dimensions in the plane: listed, but drawn only in space.
-                opacity: modelData.drawn ? 1 : 0.55
+                opacity: modelData.drawn || failed ? 1 : 0.55
 
                 ColumnLayout {
                     id: lines
@@ -107,13 +129,16 @@ ColumnLayout {
                             border.width: 1.5
                         }
                         Label {
+                            Layout.fillWidth: entry.construction
                             text: entry.modelData.name
                             font.family: pane.monoFont.family
                             font.pointSize: pane.monoFont.pointSize
                             font.bold: true
+                            elide: Text.ElideRight
                         }
                         Label {
                             Layout.fillWidth: true
+                            visible: !entry.construction
                             text: entry.modelData.text
                             font: pane.monoFont
                             color: Theme.expression
@@ -124,20 +149,27 @@ ColumnLayout {
                             tip: entry.shown ? qsTr("Hide") : qsTr("Show")
                             onClicked: view.setShown(entry.modelData.name, !entry.shown)
                         }
+                        IconButton {
+                            visible: entry.construction
+                            iconName: "x"
+                            tip: qsTr("Remove")
+                            onClicked: pane.removeConstruction(entry.modelData.name)
+                        }
                     }
                     Label {
                         Layout.fillWidth: true
                         Layout.leftMargin: 18
-                        text: entry.modelData.drawn ? entry.modelData.info
-                                                    : qsTr("%1 · drawn in space").arg(entry.modelData.info)
+                        text: entry.modelData.drawn || entry.failed ? entry.modelData.info
+                                                                    : qsTr("%1 · drawn in space").arg(entry.modelData.info)
                         font.pointSize: pane.uiFont.pointSize - 1
-                        color: Theme.preview
+                        color: entry.failed ? Theme.error : Theme.preview
                         elide: Text.ElideRight
                     }
                 }
 
                 // A click puts the name into the input line.
                 TapHandler {
+                    enabled: !entry.construction
                     onTapped: pane.insert(entry.modelData.name)
                 }
             }
@@ -164,6 +196,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             calculator: pane.calculator
+            constructions: AppSettings.algebra.constructions ?? []
             mode: AppSettings.algebra.mode
             showGrid: AppSettings.algebra.showGrid
             colors: Theme.curves
@@ -187,11 +220,23 @@ ColumnLayout {
             objectName: "algebraInput"
             Layout.fillWidth: true
             font: pane.monoFont
-            placeholderText: qsTr("v = [2, 1]   A = [0 -1; 1 0]   w = A * v")
-            // Into the history, where it binds like anything typed there.
+            placeholderText: qsTr("v = [2, 1]   A = [0 -1; 1 0]   line(p, q)   span(u, w)")
+            // A construction is drawn; anything else goes into the history,
+            // where it binds like anything typed there.
             onAccepted: {
                 if (text.trim() === "")
                     return
+                if (view.isConstruction(text)) {
+                    const problem = view.constructionError(text)
+                    if (problem === "") {
+                        pane.addConstruction(text.trim())
+                        pane.error = ""
+                        text = ""
+                    } else {
+                        pane.error = problem
+                    }
+                    return
+                }
                 if (pane.calculator.evaluate(text)) {
                     pane.error = ""
                     text = ""

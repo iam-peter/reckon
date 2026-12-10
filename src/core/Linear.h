@@ -29,4 +29,40 @@ QList<Number> eigenvalues(const Value &a, int position = -1);
 // The largest singular value of a matrix, a vector's length.
 Number norm(const Value &a);
 
+// Unit eigenvectors as the columns of a matrix, one for each of
+// `values`, the eigenvalues in eigenvalues()'s order. A matrix short of
+// eigenvectors repeats one, as MATLAB does.
+Value eigenvectors(const Value &a, const QList<Number> &values, int position = -1);
+
+// a = u s v' with u and v orthogonal and s diagonal, the singular values
+// on it from the largest down.
+struct Svd
+{
+    Value u;
+    Value s;
+    Value v;
+};
+Svd svd(const Value &a);
+QList<Number> singularValues(const Value &a);
+// a = q r, q orthogonal, r upper triangular.
+std::pair<Value, Value> qr(const Value &a);
+// p a = l u, l unit lower triangular, u upper triangular, p a
+// permutation, by elimination with the largest pivots.
+struct Lu
+{
+    Value l;
+    Value u;
+    Value p;
+};
+Lu lu(const Value &a);
+// An orthonormal basis of the vectors a takes to zero, as columns.
+Value nullSpace(const Value &a);
+Value pseudoInverse(const Value &a);
+// The largest singular value over the smallest; Inf for a singular one.
+Number condition(const Value &a);
+// Every element of a times b, in a's layout.
+Value kron(const Value &a, const Value &b);
+// e to the power of a square matrix.
+Value exponential(const Value &a, int position = -1);
+
 } // namespace Linear

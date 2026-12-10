@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Environment.h"
+#include "CurveShape.h"
+#include "Units.h"
 #include "Formatter.h"
 #include "Models.h"
 #include "ScriptEngine.h"
@@ -77,6 +79,16 @@ public:
     // The result the expression would give, formatted, without changing
     // anything: empty on an error or for a definition.
     Q_INVOKABLE QString preview(const QString &expression) const;
+    std::optional<Value> previewValue(const QString &expression) const;
+    // The 64 bits of what the expression gives, or of ans when it is
+    // empty, in two's complement: a map with "bits", 64 characters of 0
+    // and 1 with the highest first, and "negative". Empty when the value
+    // is not a whole number that 64 bits hold.
+    Q_INVOKABLE QVariantMap bitField(const QString &expression) const;
+    // The whole number the bits are, as text to type: negative when the
+    // highest bit is set and `negative` says the bits are signed; in the
+    // base the results are shown in, if that is binary, octal or hex.
+    Q_INVOKABLE QString bitsText(const QString &bits, bool negative) const;
     Q_INVOKABLE QString formatValue(double value) const;
     // A vector shows ShownElements of its elements at most.
     QString formatValue(const Value &value) const;
@@ -88,6 +100,11 @@ public:
     Q_INVOKABLE QVariantList completions(const QString &prefix) const;
     Q_INVOKABLE bool isFunction(const QString &name) const { return m_env.isFunction(name); }
     Q_INVOKABLE bool isVariable(const QString &name) const { return m_env.hasVariable(name); }
+    // A unit such as m or ft, unless a variable or function has its name.
+    Q_INVOKABLE bool isUnit(const QString &name) const
+    {
+        return findUnit(name) && !m_env.hasVariable(name) && !m_env.isFunction(name);
+    }
 
     // Gives a variable a new expression. One an entry defines changes that
     // entry, and whatever depends on it follows; the environment's own
@@ -112,15 +129,18 @@ public:
     Q_INVOKABLE void clearHistory();
     // The Graph tab's curves, counted among the references to variables.
     Q_INVOKABLE void setCurveExpressions(const QStringList &expressions);
-    // A curve with `name` written as `text`; x, the variable the curve is
+    // A curve with `name` written as `text`; x, or whatever the curve is
     // plotted over, stays.
     Q_INVOKABLE QString replaceInCurve(const QString &expression, const QString &name, const QString &text) const
     {
-        return name == QLatin1String("x") ? expression : Worksheet::replaceReferences(expression, name, text);
+        return curveShape(expression).parameters.contains(name)
+                   ? expression
+                   : Worksheet::replaceReferences(expression, name, text);
     }
     Q_INVOKABLE QString renameInCurve(const QString &expression, const QString &from, const QString &to) const
     {
-        return from == QLatin1String("x") ? expression : Worksheet::renameVariable(expression, from, to);
+        return curveShape(expression).parameters.contains(from) ? expression
+                                                               : Worksheet::renameVariable(expression, from, to);
     }
 
     // Sessions: the history, variables and functions as JSON.

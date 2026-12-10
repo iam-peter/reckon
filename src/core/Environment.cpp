@@ -2,10 +2,15 @@
 
 #include "Functions.h"
 #include "Lexer.h"
+#include "Units.h"
+
+#include <QHash>
 
 #include <QtMath>
 
+#include <algorithm>
 #include <cmath>
+#include <optional>
 #include <numbers>
 
 using namespace Qt::StringLiterals;
@@ -46,11 +51,18 @@ Value Environment::variable(const QString &name, int position) const
         return std::numbers::pi;
     if (name == u"e"_s)
         return std::numbers::e;
+    // Units come last, so a variable m hides the meter.
+    if (const Unit *unit = findUnit(name))
+        return Value(unit->factor).withDimension(unit->dimension);
     throw CalcError{u"Unknown variable %1"_s.arg(name), position};
 }
 
 bool Environment::hasVariable(const QString &name) const
 {
+    for (const auto &frame : m_frames) {
+        if (frame.contains(name))
+            return true;
+    }
     note(name);
     if (m_scope && m_scope->owns(name))
         return m_scope->isVariable(name);
@@ -101,7 +113,85 @@ void Environment::defineScriptFunction(const QString &name, const ScriptFunction
     m_scriptFunctions.insert(name, function);
 }
 
+namespace {
+
+// What a built-in function does with units: most want plain numbers;
+// some keep the unit of what they are given, sum and max say, or
+// change it, as sqrt does.
+enum class UnitRule { Plain, Same, Ignore, SquareRoot, CubeRoot, Square, Product };
+
+UnitRule unitRule(const QString &name)
+{
+    static const QHash<QString, UnitRule> rules = [] {
+        QHash<QString, UnitRule> map;
+        for (const char *same : {"abs", "min", "max", "sum", "mean", "average", "median", "round", "floor", "ceil",
+                                 "trunc", "sort", "flip", "cumsum", "diff", "norm", "linspace", "stddev", "std",
+                                 "hypot", "reshape", "transpose", "diag"})
+            map.insert(QString::fromLatin1(same), UnitRule::Same);
+        for (const char *ignore : {"length", "numel", "size", "sign", "find", "any", "all", "isequal"})
+            map.insert(QString::fromLatin1(ignore), UnitRule::Ignore);
+        map.insert(u"sqrt"_s, UnitRule::SquareRoot);
+        map.insert(u"cbrt"_s, UnitRule::CubeRoot);
+        map.insert(u"var"_s, UnitRule::Square);
+        map.insert(u"variance"_s, UnitRule::Square);
+        map.insert(u"dot"_s, UnitRule::Product);
+        map.insert(u"cross"_s, UnitRule::Product);
+        return map;
+    }();
+    return rules.value(name, UnitRule::Plain);
+}
+
+} // namespace
+
 Value Environment::call(const QString &name, const QList<Value> &arguments, int position)
+{
+    const bool units = std::any_of(arguments.cbegin(), arguments.cend(), [](const Value &v) { return v.hasUnit(); });
+    if (!units || (m_scope && m_scope->owns(name)) || m_userFunctions.contains(name))
+        return callPlain(name, arguments, position);
+    // Built-in and script functions see plain numbers; the unit goes
+    // around them.
+    QList<Value> plain;
+    Dimension dimension;
+    for (const Value &argument : arguments) {
+        if (argument.hasUnit()) {
+            if (!dimension.isNone() && argument.dimension() != dimension && unitRule(name) != UnitRule::Product)
+                throw CalcError{u"%1 needs values in one unit, not %2 and %3"_s.arg(name, dimension.text(),
+                                                                                    argument.dimension().text()),
+                                position};
+            dimension = dimension.isNone() ? argument.dimension() : dimension;
+        }
+        plain.append(argument.hasUnit() ? argument.withDimension({}) : argument);
+    }
+    std::optional<Dimension> result;
+    switch (m_scriptFunctions.contains(name) ? UnitRule::Plain : unitRule(name)) {
+    case UnitRule::Plain:
+        throw CalcError{u"%1 needs plain numbers, not %2"_s.arg(name, dimension.text()), position};
+    case UnitRule::Same:
+        result = dimension;
+        break;
+    case UnitRule::Ignore:
+        result = Dimension();
+        break;
+    case UnitRule::SquareRoot:
+        result = dimension.power(0.5);
+        break;
+    case UnitRule::CubeRoot:
+        result = dimension.power(1.0 / 3);
+        break;
+    case UnitRule::Square:
+        result = dimension.power(2);
+        break;
+    case UnitRule::Product:
+        result = arguments.value(0).dimension() * arguments.value(1).dimension();
+        break;
+    }
+    if (!result)
+        throw CalcError{u"%1 of %2 has no unit"_s.arg(name, dimension.text()), position};
+    const Value value = callPlain(name, plain, position);
+    return result->isNone() ? value : value.withDimension(*result);
+}
+
+Value Environment::callPlain(const QString &name, const QList<Value> &arguments, int position)
 {
     note(name);
     const UserFunction *user = nullptr;
@@ -146,6 +236,16 @@ Value Environment::call(const QString &name, const QList<Value> &arguments, int 
         }
     }
     if (const FunctionInfo *builtin = findBuiltinFunction(name)) {
+        if (builtin->alongColumns) {
+            try {
+                if (const std::optional<Value> reduced = reduceAlong(*builtin, arguments, *this))
+                    return *reduced;
+            } catch (CalcError &error) {
+                if (error.position < 0)
+                    error.position = position;
+                throw;
+            }
+        }
         // sum(v), max(v, 10): the elements are the arguments.
         QList<Value> spread;
         bool vectors = false;
@@ -179,6 +279,38 @@ Value Environment::call(const QString &name, const QList<Value> &arguments, int 
         }
     }
     throw CalcError{u"Unknown function %1"_s.arg(name), position};
+}
+
+QList<Value> Environment::callMultiple(const QString &name, const QList<Value> &arguments, int count, int position)
+{
+    if (count <= 1)
+        return {call(name, arguments, position)};
+    note(name);
+    for (const Value &argument : arguments) {
+        if (argument.hasUnit() && name != u"size"_s)
+            throw CalcError{u"[…] = %1 needs plain numbers, not %2"_s.arg(name, argument.unit()), position};
+    }
+    const FunctionInfo *builtin = findBuiltinFunction(name);
+    const bool own = (m_scope && m_scope->owns(name)) || m_userFunctions.contains(name)
+        || m_scriptFunctions.contains(name);
+    if (own || !builtin || !builtin->callMultiple) {
+        if (!own && !builtin)
+            throw CalcError{u"Unknown function %1"_s.arg(name), position};
+        throw CalcError{u"%1 gives one value, not %2"_s.arg(name).arg(count), position};
+    }
+    if (count > builtin->maxOutputs)
+        throw CalcError{u"%1 gives at most %2 values"_s.arg(name).arg(builtin->maxOutputs), position};
+    if (arguments.size() < builtin->minArgs || (builtin->maxArgs >= 0 && arguments.size() > builtin->maxArgs))
+        throw CalcError{u"%1 takes %2"_s.arg(name, builtin->arityDescription()), position};
+    try {
+        QList<Value> values = builtin->callMultiple(arguments, count, *this);
+        values.resize(count);
+        return values;
+    } catch (CalcError &error) {
+        if (error.position < 0)
+            error.position = position;
+        throw;
+    }
 }
 
 template <typename F>
@@ -232,7 +364,17 @@ QString Environment::argumentCount(int count)
 
 Value Environment::evaluateWith(const ExprPtr &expr, const QString &name, Number value)
 {
-    m_frames.append({{name, Value(value)}});
+    return evaluateWith(expr, name, Value(value));
+}
+
+Value Environment::evaluateWith(const ExprPtr &expr, const QString &name, const Value &value)
+{
+    return evaluateWith(expr, QHash<QString, Value>{{name, value}});
+}
+
+Value Environment::evaluateWith(const ExprPtr &expr, const QHash<QString, Value> &values)
+{
+    m_frames.append(values);
     try {
         Value result = expr->evaluate(*this);
         m_frames.removeLast();

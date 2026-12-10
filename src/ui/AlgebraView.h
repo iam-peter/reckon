@@ -11,6 +11,7 @@
 #include <QVariantList>
 #include <QtQml/qqmlregistration.h>
 
+#include <array>
 #include <optional>
 
 // The calculator's vectors and matrices as geometry, the way GeoGebra
@@ -20,7 +21,9 @@
 // their eigenvectors as lines. In 2D drag pans and the wheel zooms; in
 // 3D drag turns the view. Dragging the tip of an arrow whose variable is
 // plain numbers, v = [2, 1], changes the variable, and whatever depends
-// on it follows.
+// on it follows; in 3D the tip moves in the plane facing the viewer.
+// Constructions over the vectors are drawn too: point(p), line(p, q),
+// plane(p, q, r), span(u) and span(u, w).
 class AlgebraView : public QQuickPaintedItem
 {
     Q_OBJECT
@@ -47,6 +50,11 @@ class AlgebraView : public QQuickPaintedItem
     Q_PROPERTY(QColor axisColor MEMBER m_axisColor NOTIFY styleChanged)
     Q_PROPERTY(QColor textColor MEMBER m_textColor NOTIFY styleChanged)
     Q_PROPERTY(QFont font MEMBER m_font NOTIFY styleChanged)
+    // point(p), line(p, q) and so on, each drawn after the variables and
+    // listed with them, as kind "construction".
+    Q_PROPERTY(QStringList constructions READ constructions WRITE setConstructions NOTIFY constructionsChanged)
+    // A click on the canvas, not on a tip, makes a new vector there.
+    Q_PROPERTY(bool addMode MEMBER m_addMode NOTIFY addModeChanged)
 
 public:
     explicit AlgebraView(QQuickItem *parent = nullptr);
@@ -62,6 +70,14 @@ public:
     double centerX() const { return m_center.x(); }
     double centerY() const { return m_center.y(); }
     double scale() const { return m_scale; }
+    QStringList constructions() const { return m_constructionTexts; }
+    void setConstructions(const QStringList &constructions);
+
+    // Whether the text is a construction, line(p, q) say, rather than
+    // something for the calculator.
+    Q_INVOKABLE bool isConstruction(const QString &text) const;
+    // What is wrong with a construction, empty when nothing is.
+    Q_INVOKABLE QString constructionError(const QString &text) const;
 
     Q_INVOKABLE void setShown(const QString &name, bool shown);
     // Fits what is shown, and in 3D looks from the standard angle again.
@@ -79,6 +95,10 @@ signals:
     void modeChanged();
     void viewChanged();
     void styleChanged();
+    void constructionsChanged();
+    void addModeChanged();
+    // A vector made by a click in add mode.
+    void vectorAdded(const QString &name);
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
@@ -101,6 +121,18 @@ private:
         bool shown = true;
         bool plain = false;
     };
+    using Point = std::array<double, 3>;
+    struct Construction
+    {
+        QString text;
+        QString kind; // point, line, plane or span
+        QList<Point> points;
+        int size = 2;
+        QColor color;
+        bool shown = true;
+        QString error;
+        QString info;
+    };
     // An arrow tip that can be hovered or dragged: a vector, or a
     // matrix' column.
     struct Tip
@@ -121,6 +153,14 @@ private:
     void fit();
     double gridStep() const;
     void drag(const Tip &tip, QPointF pixel);
+    // Pixels per unit in 3D.
+    double scale3D() const;
+    Construction build(const QString &text) const;
+    // A new vector where the pixel is, in 3D in the plane facing the
+    // viewer through the origin.
+    void addVectorAt(QPointF pixel);
+    void paintConstructions(QPainter *painter, bool space);
+    void paintEigenlines3D(QPainter *painter, const Object &object);
 
     void paint2D(QPainter *painter);
     void paint3D(QPainter *painter);
@@ -130,6 +170,9 @@ private:
 
     QPointer<Calculator> m_calculator;
     QList<Object> m_objects;
+    QStringList m_constructionTexts;
+    QList<Construction> m_constructions;
+    bool m_addMode = false;
     QVariantList m_objectList;
     QHash<QString, int> m_colorIndex;
     QSet<QString> m_hidden;
@@ -153,6 +196,8 @@ private:
     double m_pressAzimuth = 0;
     double m_pressElevation = 0;
     Tip m_dragged;
+    // Where the dragged tip was when the drag began.
+    double m_pressPoint[3] = {0, 0, 0};
     bool m_hovering = false;
     QPointF m_hoverPos;
 

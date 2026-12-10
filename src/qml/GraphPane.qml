@@ -7,8 +7,9 @@ import QtQuick.Layouts
 import Reckon
 import Reckon.Core
 
-// Curves y = f(x) over the calculator's variables and functions: a list
-// of expressions, each in its color, and the plot under it.
+// Curves over the calculator's variables and functions: y = f(x),
+// parametric x(t), y(t), polar r = f(θ) and implicit equations in x and
+// y. A list of expressions, each in its color, and the plot under it.
 ColumnLayout {
     id: pane
 
@@ -41,7 +42,8 @@ ColumnLayout {
         const list = []
         for (let i = 0; i < curves.count; ++i) {
             const curve = curves.get(i)
-            list.push({expression: curve.expression, color: String(curve.color), visible: curve.visible})
+            list.push({expression: curve.expression, color: String(curve.color), visible: curve.visible,
+                       from: curve.from, to: curve.to})
         }
         AppSettings.graph.curves = list
         graph.curves = list
@@ -85,6 +87,8 @@ ColumnLayout {
             expression: expression,
             color: color !== "" ? color : String(Theme.curveColor(curves.count)),
             visible: true,
+            from: "",
+            to: "",
         })
         store()
     }
@@ -103,9 +107,10 @@ ColumnLayout {
         const stored = AppSettings.graph.curves
         if (stored && stored.length > 0) {
             for (const curve of stored)
-                curves.append({expression: curve.expression, color: curve.color, visible: curve.visible !== false})
+                curves.append({expression: curve.expression, color: curve.color, visible: curve.visible !== false,
+                               from: curve.from ?? "", to: curve.to ?? ""})
         } else {
-            curves.append({expression: "sin(x)", color: String(Theme.curveColor(0)), visible: true})
+            curves.append({expression: "sin(x)", color: String(Theme.curveColor(0)), visible: true, from: "", to: ""})
         }
         store()
     }
@@ -123,6 +128,13 @@ ColumnLayout {
             checkable: true
             checked: AppSettings.graph.showGrid
             onToggled: AppSettings.graph.showGrid = checked
+        }
+        IconButton {
+            iconName: "table"
+            tip: qsTr("Table of values")
+            checkable: true
+            checked: AppSettings.graph.showTable
+            onToggled: AppSettings.graph.showTable = checked
         }
         IconButton {
             iconName: "copy"
@@ -151,6 +163,9 @@ ColumnLayout {
             required property var model
 
             readonly property string error: graph.errors[index] ?? ""
+            readonly property string shape: graph.shapes[index] ?? "function"
+            // Of a parametric or polar curve: what it is drawn over.
+            readonly property bool ranged: shape === "parametric" || shape === "polar"
 
             width: ListView.view.width
             implicitHeight: rowLayout.implicitHeight + (error !== "" ? errorLabel.implicitHeight + 2 : 0) + 4
@@ -179,7 +194,10 @@ ColumnLayout {
                     }
                 }
                 Label {
-                    text: "y ="
+                    // An equation says what it is itself.
+                    text: row.shape === "parametric" ? "(x, y) =" : "y ="
+                    visible: row.shape === "parametric"
+                             || (row.shape === "function" && !/^\s*y\s*=/.test(row.expression))
                     font: pane.monoFont
                     color: Theme.expression
                 }
@@ -188,7 +206,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     text: row.expression
                     font: pane.monoFont
-                    placeholderText: qsTr("expression in x")
+                    placeholderText: qsTr("sin(x), cos(t), sin(t), r = 1 + cos(θ) or x^2 + y^2 = 4")
                     onActiveFocusChanged: {
                         if (activeFocus)
                             pane.activeField = field
@@ -200,6 +218,45 @@ ColumnLayout {
                         }
                     }
                     Keys.onReturnPressed: field.focus = false
+                }
+                Label {
+                    visible: row.ranged
+                    text: row.shape === "polar" ? "θ" : "t"
+                    font: pane.monoFont
+                    color: Theme.expression
+                }
+                TextField {
+                    id: fromField
+                    Layout.preferredWidth: 56
+                    visible: row.ranged
+                    text: row.model.from
+                    placeholderText: "0"
+                    font: pane.monoFont
+                    horizontalAlignment: TextInput.AlignRight
+                    onEditingFinished: {
+                        if (text !== row.model.from) {
+                            curves.setProperty(row.index, "from", text)
+                            pane.store()
+                        }
+                    }
+                    Keys.onReturnPressed: fromField.focus = false
+                }
+                Label { visible: row.ranged; text: qsTr("to") }
+                TextField {
+                    id: toField
+                    Layout.preferredWidth: 56
+                    visible: row.ranged
+                    text: row.model.to
+                    placeholderText: "2pi"
+                    font: pane.monoFont
+                    horizontalAlignment: TextInput.AlignRight
+                    onEditingFinished: {
+                        if (text !== row.model.to) {
+                            curves.setProperty(row.index, "to", text)
+                            pane.store()
+                        }
+                    }
+                    Keys.onReturnPressed: toField.focus = false
                 }
                 IconButton {
                     iconName: row.model.visible ? "eye" : "eye-off"
@@ -233,18 +290,145 @@ ColumnLayout {
         }
     }
 
-    GraphView {
-        id: graph
-
+    RowLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
-        calculator: pane.calculator
-        showGrid: AppSettings.graph.showGrid
-        backgroundColor: Theme.graphBackground
-        gridColor: Theme.graphGrid
-        axisColor: Theme.graphAxis
-        textColor: Theme.graphAxis
-        font: pane.uiFont
+        spacing: 0
+
+        GraphView {
+            id: graph
+
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            calculator: pane.calculator
+            showGrid: AppSettings.graph.showGrid
+            backgroundColor: Theme.graphBackground
+            gridColor: Theme.graphGrid
+            axisColor: Theme.graphAxis
+            textColor: Theme.graphAxis
+            font: pane.uiFont
+        }
+
+        // x and the curves' values at it, from a start in steps.
+        ColumnLayout {
+            id: valueTable
+
+            readonly property int columnWidth: 104
+            readonly property int panelWidth: Math.max(Math.min(columnWidth * (columns.length + 1) + 16, 420), 220)
+            readonly property var table: {
+                graph.revision
+                return AppSettings.graph.showTable
+                        ? graph.table(AppSettings.graph.tableStart, AppSettings.graph.tableStep, 101)
+                        : ({})
+            }
+            readonly property var columns: table.columns ?? []
+
+            objectName: "valueTable"
+            visible: AppSettings.graph.showTable
+            Layout.fillHeight: true
+            Layout.preferredWidth: panelWidth
+            Layout.minimumWidth: panelWidth
+            Layout.maximumWidth: panelWidth
+            Layout.leftMargin: 4
+            Layout.rightMargin: 4
+            spacing: 4
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label { text: qsTr("x from") }
+                TextField {
+                    id: tableStart
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 30
+                    Layout.preferredWidth: 50
+                    text: AppSettings.graph.tableStart
+                    font: pane.monoFont
+                    onEditingFinished: AppSettings.graph.tableStart = text
+                    Keys.onReturnPressed: tableStart.focus = false
+                }
+                Label { text: qsTr("step") }
+                TextField {
+                    id: tableStep
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 30
+                    Layout.preferredWidth: 50
+                    text: AppSettings.graph.tableStep
+                    font: pane.monoFont
+                    onEditingFinished: AppSettings.graph.tableStep = text
+                    Keys.onReturnPressed: tableStep.focus = false
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: valueTable.table.error ?? ""
+                visible: text !== ""
+                color: Theme.error
+                wrapMode: Text.Wrap
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Only curves y = f(x) have a table.")
+                visible: valueTable.columns.length === 0 && (valueTable.table.error ?? "") === ""
+                color: Theme.preview
+                wrapMode: Text.Wrap
+            }
+            // The curves' colors over their columns.
+            Row {
+                Layout.leftMargin: 4
+                Label {
+                    width: valueTable.columnWidth
+                    text: "x"
+                    font: pane.monoFont
+                    horizontalAlignment: Text.AlignRight
+                }
+                Repeater {
+                    model: valueTable.columns
+                    delegate: Item {
+                        id: head
+                        required property int modelData
+                        width: valueTable.columnWidth
+                        height: 16
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 12
+                            height: 12
+                            radius: 6
+                            color: curves.count > head.modelData ? curves.get(head.modelData).color : "transparent"
+                        }
+                    }
+                }
+            }
+            ListView {
+                id: tableRows
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.leftMargin: 4
+                clip: true
+                model: valueTable.table.rows ?? []
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Row {
+                    id: tableRow
+                    required property var modelData
+                    required property int index
+                    Repeater {
+                        model: tableRow.modelData
+                        delegate: Label {
+                            required property string modelData
+                            required property int index
+                            width: valueTable.columnWidth
+                            text: modelData
+                            font: pane.monoFont
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignRight
+                            color: index === 0 ? Theme.expression : Theme.result
+                        }
+                    }
+                }
+            }
+        }
     }
 
     RowLayout {

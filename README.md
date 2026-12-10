@@ -8,9 +8,10 @@ A calculator in the spirit of [SpeedCrunch](https://www.speedcrunch.org/),
 written with Qt Quick: you type expressions, they go into a history with
 their results, and variables and your own functions stay around. The
 history is live, like QML bindings: change an entry and everything that
-depends on it follows. On top of what SpeedCrunch does, Reckon plots
-`y = f(x)` curves the way the old macOS Grapher did, computes with
-vectors and matrices and draws them the way GeoGebra does, and runs
+depends on it follows. On top of what SpeedCrunch does, Reckon converts
+units, plots curves the way the old macOS Grapher did, `y = f(x)` as
+well as parametric, polar and implicit ones, computes with vectors and
+matrices and draws them the way GeoGebra does, and runs
 JavaScript against the calculator, so a few lines of script can define
 functions, fill variables and plot data the way MATLAB does.
 
@@ -49,6 +50,12 @@ entry's menu inserts the value or the expression instead. The keypad,
 part of the Calculator tab, has the digits, operators and common
 functions for clicking.
 
+The bit field (View → Bit Field, Ctrl+Shift+B) shows the 64 bits of
+what is typed, or of the last result when the line is empty, in two's
+complement. A click on a bit flips it and puts the number the bits now
+make into the line; the buttons beside them clear, invert and shift
+them. Only whole numbers that fit in 64 bits have bits to show.
+
 The side panel has the variables, the built-in functions, a table of
 constants, the history and your own functions, each with a search box.
 It serves all four tabs: a click inserts the name into the current
@@ -70,6 +77,7 @@ using each.
 | Escape | Close the completions, clear the line, or leave an edit |
 | Ctrl+L, Ctrl+G, Ctrl+J, Ctrl+B | Calculator, Graph, Script or Algebra tab |
 | Ctrl+P, Ctrl+K | Show or hide the side panel, the keypad |
+| Ctrl+Shift+B | Show or hide the bit field |
 | Ctrl+1 … Ctrl+5 | Variables, functions, constants, history, your functions |
 | Ctrl+R, Ctrl+E | Copy `ans`, the last entry's expression |
 | Ctrl+Enter | Run the script, in the script editor |
@@ -119,6 +127,8 @@ copying a number, and `f(x) = x * k` reads `k` whenever it runs.
 - Multiplication without a sign: `2x`, `2(3 + 4)`, `2 pi`, `(1 + 1)(2 + 2)`.
 - Variables: `x = 5`, also chained, `a = b = 1`. `pi`, `e` and `ans` are
   built in, and `$3` is the result of entry 3.
+- Several statements on one line, apart by `;`, become entries of their
+  own: `a = 2; b = a^2`. Inside brackets `;` still ends a row.
 - Functions: `f(x, y) = x^2 + y` defines one, then `f(3, 1)`. The
   built-in ones are listed in the side panel: trigonometry (in radians or
   degrees, see the status bar), hyperbolics, logarithms, rounding,
@@ -141,12 +151,44 @@ copying a number, and `f(x) = x * k` reads `k` whenever it runs.
   are more equations than unknowns), `b / A` solves `x A = b`, and `'`
   transposes. `eye`, `zeros`, `ones`, `size`, `reshape`, `diag`,
   `transpose`, `inv`, `det`, `trace`, `rank`, `rref`, `eig` (real
-  eigenvalues) and `norm` do the rest. Functions of any number of values
-  take all of a matrix' elements, so `sum(A)` adds them all. A matrix
-  result shows as a grid in the history.
+  eigenvalues), `svd`, `qr`, `lu`, `null`, `pinv`, `cond`, `kron`,
+  `expm`, `norm`, `find`, `any`, `all` and `isequal` do the rest. A
+  matrix result shows as a grid in the history.
+- Statistics of a matrix go column by column, as in MATLAB: `sum(A)` is
+  a row of column sums, `sum(A, 2)` a column of row sums, and `min`
+  and `max` take the dimension third, `max(A, [], 2)`. The same goes
+  for `prod`, `mean`, `median`, `var`, `std`, `cumsum`, `sort` and the
+  others. Values side by side still go together: `max(v, 0)`,
+  `sum(1, 2, 3)`.
 - Indexing, as MATLAB writes it: `v(2)`, `A(1, 2)`, `A(2, :)` for a row,
   `v(end)`, `v(2:end)`, and `v(v > 2)` for the elements a comparison
   picks. On a plain number, `x(2)` is still `x` times 2.
+- Indexed assignment changes part of a variable: `v(2) = 5`,
+  `A(:, 1) = [1; 2]`, `v(v < 0) = 0`. Past the end a vector grows,
+  `v(end + 1) = 4`, and `[]` takes elements, rows or columns out:
+  `v(2) = []`, `A(2, :) = []`.
+- Several results at once, for the functions that give them:
+  `[V, D] = eig(A)`, `[m, i] = max(v)`, `[r, c] = size(A)`,
+  `[U, S, V] = svd(A)`, `[Q, R] = qr(A)`, `[L, U, P] = lu(A)`,
+  `[s, i] = sort(v)`. `~` skips one: `[~, i] = min(v)`.
+- Calculus and polynomials: `integral(f, a, b)`, `fzero(f, x0)` (or
+  between the two values of `[a, b]`), `polyfit(x, y, n)`,
+  `polyval(p, x)`, `roots(p)`, `interp1(x, y, xi)` and `trapz`. A
+  function goes in by name, `integral(sin, 0, pi)`, as `@f`, or written
+  out, `integral(@(x) x^2, 0, 1)`.
+- Units: a number followed by a unit is a quantity, `3 ft`, `90 km/h`,
+  `9.81 m/s^2`, and `in` (or `->`) shows it in another unit of the same
+  kind: `3 feet in meters` is 0.9144 meters, `2 h + 30 min in min` is
+  150 min. Results without `in` come out in SI units, a derived one
+  where there is one: `10 N * 2 m` is 20 J. Adding or comparing
+  different kinds of quantity is an error, `1 m + 1 s`, as are
+  functions such as `sin` of a quantity; `sqrt`, `abs`, `sum`, `max`
+  and the like keep or work out the unit. SI symbols with the common
+  prefixes (`km`, `mg`, `kWh`, `MHz` …), their names (`meters`,
+  `grams`), and imperial and other units (`inch`, `ft`, `mi`, `lb`,
+  `oz`, `gal`, `mph`, `psi`, `atm`, `hp`, `cal`, `eV` …) are known;
+  temperatures are kelvin only. A variable of the same name hides a
+  unit.
 
 Results come out in the format and precision set in the Settings menu or
 the status bar: general, fixed, scientific, engineering, binary, octal or
@@ -168,14 +210,30 @@ draws new numbers then.
 
 ![The Graph tab with three curves](docs/screenshots/graph.png)
 
-The Graph tab (Ctrl+G) has a list of curves `y = …`,
-each an expression in `x` that may use every variable and function the
-calculator knows, in its own color (click the dot to change it), and the
-plot under them. Drag pans, the wheel zooms at the pointer, a double
-click goes back to the standard view, and the ranges can be typed at the
-bottom. While the pointer is over the plot, every curve's value at that
-`x` is shown. The curves follow the calculator: after `a = 2`, a curve
+The Graph tab (Ctrl+G) has a list of curves, each in its own color
+(click the dot to change it), and the plot under them. A curve may use
+every variable and function the calculator knows, and is read by how it
+is written:
+
+| Written | Is |
+| --- | --- |
+| `sin(x)` or `y = sin(x)` | y as a function of x |
+| `cos(3t), sin(2t)`, or in parentheses | x and y of a parameter t |
+| `r = 1 + cos(θ)` (or `theta`, or `t`) | a radius at each angle |
+| `x^2 + y^2 = 4` | the points where both sides are equal |
+
+A parametric or polar curve goes once around, from 0 to 2π, unless the
+fields beside it say otherwise (`0` to `4pi`, say).
+
+Drag pans, the wheel zooms at the pointer, a double click goes back to
+the standard view, and the ranges can be typed at the bottom. While the
+pointer is over the plot, every curve's value at that `x` is shown. The
+table button shows a table of values beside the plot, the curves
+`y = f(x)` at x from a start in steps, both of which may be expressions
+such as `pi/8`. The curves follow the calculator: after `a = 2`, a curve
 `a sin(x)` redraws. The graph can be copied or saved as a PNG.
+
+![Parametric, polar and implicit curves, with a table of values](docs/screenshots/curves.png)
 
 ### Algebra
 
@@ -191,13 +249,23 @@ one's value with its length, or a matrix' determinant and eigenvalues;
 the eye hides one, and a click puts its name into the line at the
 bottom, which evaluates into the history like the expression line.
 
+That line also takes constructions over the vectors, drawn and listed
+with them until their cross takes them out: `point(p)`, `line(p, q)`
+through two points, `plane(p, q, r)` through three (listed with its
+equation), `span(u)` and `span(u, w)`. They follow the vectors they are
+made of.
+
 In the plane, drag pans and the wheel zooms. An arrow whose variable is
 plain numbers, `v = [2, 1]`, has a handle on its tip: dragging it
 changes the variable, and everything depending on it follows, so after
-`w = A * v` the arrow of `w` moves along. Anything with three dimensions
-switches to space, where drag turns the view; the cube button picks the
-plane or space by hand, and a double click goes back to the standard
-view.
+`w = A * v` the arrow of `w` moves along. With the plus button on, a
+click makes a new vector there, `u`, `v`, `w` or `v1` and on, whichever
+name is free. Anything with three dimensions switches to space, where
+drag turns the view and a tip moves in the plane facing you; the cube
+button picks the plane or space by hand, and a double click goes back
+to the standard view.
+
+![The Algebra tab in space, with a plane, a span and a matrix' eigenvector lines](docs/screenshots/algebra3d.png)
 
 ### Scripts
 
@@ -406,10 +474,7 @@ with the release's version, and fills the stable channel.
 ## Ideas
 
 - Arbitrary precision and complex numbers, as SpeedCrunch has them.
-- Unit conversions (`3 feet in meters`).
-- A table of values next to the graph.
 - Python scripting next to JavaScript, by embedding CPython.
-- A bit field view of the result.
 
 ## Third-party assets
 

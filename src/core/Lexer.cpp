@@ -1,5 +1,7 @@
 #include "Lexer.h"
 
+#include <algorithm>
+
 #include <QSet>
 
 using namespace Qt::StringLiterals;
@@ -106,7 +108,7 @@ Token readDecimalNumber(const QString &s, int start, bool lenient)
 const QSet<QString> &keywordOperators()
 {
     static const QSet<QString> keywords = {
-        u"mod"_s, u"div"_s, u"and"_s, u"or"_s, u"xor"_s, u"not"_s, u"shl"_s, u"shr"_s,
+        u"mod"_s, u"div"_s, u"and"_s, u"or"_s, u"xor"_s, u"not"_s, u"shl"_s, u"shr"_s, u"in"_s,
     };
     return keywords;
 }
@@ -179,7 +181,7 @@ QList<Token> tokenize(const QString &s, bool lenient)
         }
         // Two-character operators before the one-character ones they start with.
         static const QStringList twoChar = {u"**"_s, u"<<"_s, u">>"_s, u"<="_s, u">="_s, u"=="_s, u"!="_s,
-                                            u".*"_s, u"./"_s, u".^"_s, u".'"_s};
+                                            u".*"_s, u"./"_s, u".^"_s, u".'"_s, u"->"_s};
         const QString pair = s.mid(i, 2);
         if (pair.size() == 2 && twoChar.contains(pair)) {
             token.type = Token::Operator;
@@ -217,7 +219,7 @@ QList<Token> tokenize(const QString &s, bool lenient)
             token.type = Token::Assign;
             break;
         case u'+': case u'-': case u'*': case u'/': case u'^': case u'%': case u'!':
-        case u'&': case u'|': case u'~': case u'<': case u'>': case u'\\': case u'\'':
+        case u'&': case u'|': case u'~': case u'<': case u'>': case u'\\': case u'\'': case u'@':
             token.type = Token::Operator;
             break;
         case u'×': // ×
@@ -250,4 +252,30 @@ QList<Token> tokenize(const QString &s, bool lenient)
     end.position = s.size();
     tokens.append(end);
     return tokens;
+}
+
+QStringList splitStatements(const QString &text)
+{
+    QList<Token> tokens;
+    try {
+        tokens = tokenize(text);
+    } catch (const CalcError &) {
+        return {text.trimmed()};
+    }
+    QStringList statements;
+    int depth = 0;
+    int start = 0;
+    for (const Token &token : std::as_const(tokens)) {
+        if (token.type == Token::LeftParen || token.type == Token::LeftBracket)
+            ++depth;
+        else if (token.type == Token::RightParen || token.type == Token::RightBracket)
+            depth = std::max(0, depth - 1);
+        if ((token.type == Token::Semicolon && depth == 0) || token.type == Token::End) {
+            const QString statement = text.mid(start, token.position - start).trimmed();
+            if (!statement.isEmpty())
+                statements.append(statement);
+            start = token.position + 1;
+        }
+    }
+    return statements;
 }

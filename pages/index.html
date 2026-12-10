@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Reckon</title>
-<meta name="description" content="A calculator with a history, variables and your own functions, graphs of y = f(x), and JavaScript against the calculator.">
+<meta name="description" content="A calculator with a history, variables and your own functions, units, graphs of every kind of curve, and JavaScript against the calculator.">
 <link rel="icon" href="reckon.svg" type="image/svg+xml">
 <style>
   :root {
@@ -87,8 +87,8 @@
     <img src="reckon.svg" alt="">
     <h1>Reckon</h1>
     <p class="tagline">A calculator in the spirit of SpeedCrunch: expressions into a
-      history, variables and your own functions, graphs of y = f(x), and
-      JavaScript against the calculator.</p>
+      history, variables and your own functions, units, graphs of every
+      kind of curve, and JavaScript against the calculator.</p>
     <div class="buttons">
       <a class="button primary" href="https://github.com/iam-peter/reckon/releases/latest">Download</a>
       <a class="button" href="https://github.com/iam-peter/reckon/releases/tag/nightly">Nightly</a>
@@ -102,13 +102,15 @@
   <h2>What it does</h2>
   <ul class="features">
     <li>Type expressions, get results in a live history: every result has a name like <code>$3</code>, and editing an entry in place updates everything that depends on it, like QML bindings.</li>
-    <li>Variables, <code>f(x) = …</code> functions, <code>ans</code>, and sessions that come back when Reckon starts.</li>
+    <li>Variables, <code>f(x) = …</code> functions, <code>ans</code>, several statements on a line, and sessions that come back when Reckon starts.</li>
+    <li>Units and conversions: <code>3 feet in meters</code>, <code>90 km/h -&gt; m/s</code>, <code>10 N * 2 m</code> is 20 J, and <code>1 m + 1 s</code> is an error.</li>
     <li>Vectors as MATLAB writes them: <code>0:0.1:1</code>, <code>[1 2 3]</code>, <code>v.^2</code>, <code>sum(v)</code>, element by element.</li>
-    <li>Matrices and linear algebra: <code>[1, 2; 3, 4]</code>, <code>A * B</code>, <code>A \ b</code>, <code>A'</code>, <code>inv</code>, <code>det</code>, <code>eig</code>, <code>rref</code>, and indexing like <code>A(2, :)</code>, <code>v(end)</code> and <code>v(v &gt; 0)</code>.</li>
-    <li>An Algebra tab that draws vectors as arrows and 2×2 and 3×3 matrices as the maps they are, with their eigenvectors, in the plane or in rotatable space; drag a vector's tip and everything computed from it follows.</li>
-    <li>Results as general, fixed, scientific, engineering, binary, octal or hexadecimal numbers, at the precision you pick.</li>
+    <li>Matrices and linear algebra: <code>[1, 2; 3, 4]</code>, <code>A * B</code>, <code>A \ b</code>, <code>A'</code>, <code>inv</code>, <code>det</code>, <code>rref</code>, <code>svd</code>, <code>qr</code>, <code>lu</code>, <code>expm</code>, <code>[V, D] = eig(A)</code>, statistics column by column, and indexing like <code>A(2, :)</code>, <code>v(end)</code>, <code>v(v &gt; 0) = 0</code> and <code>A(:, 1) = []</code>.</li>
+    <li>Calculus in expressions: <code>integral(@(x) x^2, 0, 1)</code>, <code>fzero</code>, <code>polyfit</code>, <code>polyval</code>, <code>roots</code>, <code>interp1</code> and <code>trapz</code>.</li>
+    <li>An Algebra tab that draws vectors as arrows and 2×2 and 3×3 matrices as the maps they are, with their eigenvectors, in the plane or in rotatable space, along with points, lines, planes and spans built from them; drag a vector's tip and everything computed from it follows, or click to make a new one.</li>
+    <li>Results as general, fixed, scientific, engineering, binary, octal or hexadecimal numbers, at the precision you pick, and a bit field of the result to flip bits in.</li>
     <li>Colors in the expression, the result while you type, and completion of function and variable names.</li>
-    <li>Graphs of <code>y = f(x)</code> curves that follow the calculator&rsquo;s variables: pan, zoom, read values off the plot.</li>
+    <li>Graphs that follow the calculator&rsquo;s variables: <code>y = f(x)</code>, parametric <code>cos(3t), sin(2t)</code>, polar <code>r = 1 + cos(θ)</code> and implicit <code>x^2 + y^2 = 4</code> curves, with a table of values beside them; pan, zoom, read values off the plot.</li>
     <li>JavaScript scripts that evaluate expressions and define functions the calculator can call.</li>
     <li>Plotting from scripts the way MATLAB does it: <code>plot(x, y, "r--o")</code>, <code>fplot</code>, <code>scatter</code>, <code>bar</code>, <code>histogram</code>, <code>stem</code>, <code>stairs</code>, <code>area</code>, <code>polarplot</code>, <code>contour</code>, <code>imagesc</code>, <code>heatmap</code>, <code>plot3</code>, <code>surf</code>, <code>mesh</code> and <code>subplot</code>, with rotatable 3D axes, colorbars, log axes, titles, labels, legends, limits and <code>hold</code>.</li>
   </ul>

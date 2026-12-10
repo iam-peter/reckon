@@ -39,10 +39,30 @@ Worksheet::~Worksheet()
         m_env->setScope(nullptr);
 }
 
-void Worksheet::analyze(Entry &entry)
+void Worksheet::analyze(Entry &entry, int index) const
+{
+    analyzeSource(entry, [this, index](const QString &name) {
+        const int before = definerBefore(name, index);
+        if (before >= 0)
+            return !m_entries[before].definesFunction;
+        return m_env->variables().contains(name);
+    });
+}
+
+int Worksheet::definerBefore(const QString &name, int index) const
+{
+    for (int k = std::min(index, size()) - 1; k >= 0; --k) {
+        if (m_entries[k].names.contains(name))
+            return k;
+    }
+    return -1;
+}
+
+void Worksheet::analyzeSource(Entry &entry, const std::function<bool(const QString &)> &isVariableBefore)
 {
     entry.names.clear();
     entry.definesFunction = false;
+    entry.indexed = false;
     QList<Token> tokens;
     try {
         tokens = tokenize(entry.source);
@@ -50,7 +70,23 @@ void Worksheet::analyze(Entry &entry)
         return;
     }
     auto type = [&tokens](int i) { return tokens[qMin(i, int(tokens.size()) - 1)].type; };
-    // f(a, b) =
+    // [a, ~, b] =
+    if (type(0) == Token::LeftBracket) {
+        QStringList names;
+        int i = 1;
+        while (type(i) == Token::Identifier || (type(i) == Token::Operator && tokens[i].text == u"~"_s)) {
+            if (type(i) == Token::Identifier)
+                names.append(tokens[i].text);
+            ++i;
+            if (type(i) == Token::Comma)
+                ++i;
+        }
+        if (i > 1 && type(i) == Token::RightBracket && type(i + 1) == Token::Assign) {
+            entry.names = names;
+            return;
+        }
+    }
+    // f(a, b) = defines f; v(2) = and v(k) = for a variable v assign to it.
     if (type(0) == Token::Identifier && type(1) == Token::LeftParen) {
         int i = 2;
         while (type(i) == Token::Identifier) {
@@ -59,10 +95,25 @@ void Worksheet::analyze(Entry &entry)
                 break;
             ++i;
         }
-        if (i > 2 && type(i) == Token::RightParen && type(i + 1) == Token::Assign) {
+        if (i > 2 && type(i) == Token::RightParen && type(i + 1) == Token::Assign
+            && !(isVariableBefore && isVariableBefore(tokens[0].text))) {
             entry.names = {tokens[0].text};
             entry.definesFunction = true;
             return;
+        }
+        int depth = 0;
+        for (int k = 1; type(k) != Token::End; ++k) {
+            if (type(k) == Token::LeftParen || type(k) == Token::LeftBracket)
+                ++depth;
+            else if (type(k) == Token::RightParen || type(k) == Token::RightBracket)
+                --depth;
+            if (depth == 0) {
+                if (type(k + 1) == Token::Assign) {
+                    entry.names = {tokens[0].text};
+                    entry.indexed = true;
+                }
+                return;
+            }
         }
     }
     // a = b = ...
@@ -137,7 +188,7 @@ int Worksheet::append(const QString &source)
     Entry entry;
     entry.id = m_nextId++;
     entry.source = source;
-    analyze(entry);
+    analyze(entry, size());
     m_entries.push_back(entry);
     const int index = size() - 1;
     update(rebind(before), {index}, index);
@@ -152,7 +203,7 @@ void Worksheet::edit(int index, const QString &source)
     Entry &entry = m_entries[index];
     QSet<QString> changed(entry.names.cbegin(), entry.names.cend());
     entry.source = source;
-    analyze(entry);
+    analyze(entry, index);
     changed.unite(rebind(before));
     update(changed, {index}, index);
 }
@@ -183,7 +234,7 @@ void Worksheet::load(const QList<std::pair<int, QString>> &entries)
         Entry entry;
         entry.id = id > 0 && !m_indexOfId.contains(id) ? id : m_nextId;
         entry.source = source;
-        analyze(entry);
+        analyze(entry, size());
         m_entries.push_back(entry);
         m_indexOfId.insert(entry.id, size() - 1);
         m_nextId = qMax(m_nextId, entry.id + 1);
@@ -257,7 +308,38 @@ void Worksheet::evaluate(int index)
     // itself.
     QList<QHash<QString, Value>> frames = m_env->takeFrames();
     try {
-        const Statement statement = parseStatement(entry.source, m_env->callPredicate());
+        // What the entry defines is settled: v(k) = assigns to v or
+        // defines v as the analysis found.
+        const FunctionPredicate base = m_env->callPredicate();
+        const QString defined = entry.names.value(0);
+        const bool indexed = entry.indexed;
+        const bool definition = entry.definesFunction;
+        const FunctionPredicate predicate = [base, defined, indexed, definition](const QString &name) {
+            if (name == defined && (indexed || definition))
+                return definition;
+            return base(name);
+        };
+        const Statement statement = parseStatement(entry.source, predicate);
+        entry.values.clear();
+        if (statement.indexed) {
+            // The variable as the entries before this one left it: v(2) = 5
+            // after v = [1, 2, 3] changes that v.
+            const QString &name = statement.targets.first().name;
+            Value previous = Value::matrix(0, 0, {});
+            const int before = definerBefore(name, index);
+            if (before >= 0) {
+                note(m_entries[before].name());
+                ensureEvaluated(before, statement.targets.first().position);
+                if (m_entries[before].definesFunction)
+                    throw CalcError{u"%1 is a function"_s.arg(name), statement.targets.first().position};
+                if (!m_entries[before].error.isEmpty())
+                    throw CalcError{u"%1 has an error"_s.arg(name), statement.targets.first().position};
+                previous = valueOf(before, name);
+            } else if (m_env->variables().contains(name)) {
+                previous = m_env->variables().value(name);
+            }
+            m_env->restoreFrames({{{name, previous}}});
+        }
         if (statement.isDefinition()) {
             const QString &name = statement.functionName;
             if (!m_owners.contains(name)) {
@@ -270,7 +352,17 @@ void Worksheet::evaluate(int index)
             entry.value = 0;
         } else {
             checkTargets(statement, index);
-            const Value value = statement.value->evaluate(*m_env);
+            Value value;
+            if (statement.isMultiple()) {
+                const QList<Value> outputs = statement.outputs(*m_env);
+                for (qsizetype i = 0; i < statement.outputNames.size(); ++i) {
+                    if (statement.outputNames[i] != u"~"_s)
+                        entry.values.insert(statement.outputNames[i], outputs.value(i));
+                }
+                value = outputs.first();
+            } else {
+                value = statement.value->evaluate(*m_env);
+            }
             // A vector may have NaN and Inf among its elements, as 1 ./ x
             // has at 0.
             if (!value.isArray() && std::isnan(value.at(0)))
@@ -288,6 +380,7 @@ void Worksheet::evaluate(int index)
         entry.errorPosition = error.position;
         entry.definition.clear();
         entry.function = {};
+        entry.values.clear();
     }
     m_env->restoreFrames(std::move(frames));
     m_stack.removeLast();
@@ -386,7 +479,13 @@ Value Worksheet::variable(const QString &name, int position)
     const Entry &entry = m_entries[index];
     if (!entry.error.isEmpty())
         throw CalcError{u"%1 has an error"_s.arg(name), position};
-    return entry.value;
+    return isResultName(name) ? entry.value : valueOf(index, name);
+}
+
+Value Worksheet::valueOf(int index, const QString &name) const
+{
+    const Entry &entry = m_entries[index];
+    return entry.values.value(name, entry.value);
 }
 
 const UserFunction &Worksheet::function(const QString &name, int position)
@@ -556,7 +655,7 @@ QStringList Worksheet::parametersOf(const QString &source)
 {
     Entry entry;
     entry.source = source;
-    analyze(entry);
+    analyzeSource(entry, {});
     if (!entry.definesFunction)
         return {};
     try {

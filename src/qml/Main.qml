@@ -183,6 +183,17 @@ ApplicationWindow {
                 }
             }
             Action {
+                text: qsTr("&Bit Field")
+                shortcut: "Ctrl+Shift+B"
+                checkable: true
+                checked: AppSettings.view.bitField
+                onTriggered: {
+                    AppSettings.view.bitField = checked
+                    if (checked)
+                        root.showPage(Main.CalculatorPage)
+                }
+            }
+            Action {
                 text: qsTr("Side &Panel")
                 shortcut: "Ctrl+P"
                 checkable: true
@@ -373,6 +384,22 @@ ApplicationWindow {
                         autoComplete: AppSettings.calculator.autoComplete
                         highlight: AppSettings.calculator.highlight
                         onAccepted: expression => root.evaluate(expression)
+                    }
+
+                    BitField {
+                        id: bitField
+                        objectName: "bitField"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 8
+                        Layout.rightMargin: 8
+                        visible: AppSettings.view.bitField
+                        calculator: calc
+                        expression: editor.text
+                        monoFont: root.monoFont
+                        onValueRequested: text => {
+                            editor.clear()
+                            editor.insert(text)
+                        }
                     }
 
                     Keypad {

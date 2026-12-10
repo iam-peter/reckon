@@ -96,6 +96,9 @@ public:
     // going with every element; one that takes any number of arguments,
     // such as sum or max, takes the elements as its arguments.
     Value call(const QString &name, const QList<Value> &arguments, int position = -1);
+    // The first `count` values of a function that gives several, such as
+    // eig's eigenvectors and eigenvalues: [V, D] = eig(A).
+    QList<Value> callMultiple(const QString &name, const QList<Value> &arguments, int count, int position = -1);
 
     // For the parser: `name(` calls unless `name` is a variable, which a
     // parenthesis then multiplies.
@@ -106,6 +109,9 @@ public:
     // Evaluates `expr` with `name` bound to `value`, hiding any variable
     // of that name: the graph samples y = f(x) this way.
     Value evaluateWith(const ExprPtr &expr, const QString &name, Number value);
+    Value evaluateWith(const ExprPtr &expr, const QString &name, const Value &value);
+    // With several names at once: x and y for an implicit curve.
+    Value evaluateWith(const ExprPtr &expr, const QHash<QString, Value> &values);
 
     // Angles go into the trigonometric functions in the current unit.
     Number toRadians(Number angle) const;
@@ -125,6 +131,7 @@ public:
 private:
     // `call` of the numbers in each place; `lenient` makes an error in
     // one place NaN there.
+    Value callPlain(const QString &name, const QList<Value> &arguments, int position);
     template <typename F>
     Value eachElement(const QList<Value> &arguments, int position, bool lenient, F call);
 

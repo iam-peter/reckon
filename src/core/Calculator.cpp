@@ -104,11 +104,18 @@ FunctionPredicate Calculator::functionPredicate() const
 
 bool Calculator::evaluate(const QString &text)
 {
-    const QString expression = text.trimmed();
+    // v = 0:10; v(v > 6): an entry for each statement, as far as the
+    // first that fails.
+    const QStringList statements = splitStatements(text);
     // Not from a script function the history is evaluating right now.
-    if (expression.isEmpty() || m_sheet.isEvaluating())
+    if (statements.isEmpty() || m_sheet.isEvaluating())
         return false;
-    const int index = m_sheet.append(expression);
+    int index = -1;
+    for (const QString &statement : statements) {
+        index = m_sheet.append(statement);
+        if (!m_sheet.entries()[index].error.isEmpty())
+            break;
+    }
     syncHistory();
     refreshVariables();
     refreshUserFunctions();
@@ -195,25 +202,82 @@ void Calculator::syncHistory()
 
 QString Calculator::preview(const QString &expression) const
 {
-    if (expression.trimmed().isEmpty())
+    const std::optional<Value> value = previewValue(expression);
+    return value ? formatValue(*value) : QString();
+}
+
+QVariantMap Calculator::bitField(const QString &expression) const
+{
+    const std::optional<Value> value = expression.trimmed().isEmpty() ? std::optional(m_env.variable(u"ans"_s))
+                                                                      : previewValue(expression);
+    if (!value || value->isArray() || value->hasUnit())
+        return {};
+    const Number v = value->at(0);
+    // -2^63 up to, not including, 2^64.
+    if (!std::isfinite(v) || v != std::floor(v) || v < -9223372036854775808.0 || v >= 18446744073709551616.0)
+        return {};
+    const quint64 bits = v < 0 ? quint64(qint64(v)) : quint64(v);
+    return {{u"bits"_s, QString::number(bits, 2).rightJustified(64, u'0')}, {u"negative"_s, v < 0}};
+}
+
+QString Calculator::bitsText(const QString &bits, bool negative) const
+{
+    bool ok = false;
+    const quint64 word = bits.toULongLong(&ok, 2);
+    if (!ok)
+        return {};
+    const bool signedValue = negative && (word >> 63);
+    const Number value = signedValue ? Number(qint64(word)) : Number(word);
+    const bool based = m_format.mode == NumberFormat::Binary || m_format.mode == NumberFormat::Octal
+                       || m_format.mode == NumberFormat::Hexadecimal;
+    // Doubles hold whole numbers exactly up to 2^53.
+    if (based && std::fabs(value) <= 9007199254740992.0)
+        return formatNumber(value, m_format);
+    return signedValue ? QString::number(qint64(word)) : QString::number(word);
+}
+
+std::optional<Value> Calculator::previewValue(const QString &expression) const
+{
+    const QStringList statements = splitStatements(expression);
+    if (statements.isEmpty())
         return {};
     try {
-        const Statement statement = parseStatement(expression, functionPredicate());
-        if (statement.isDefinition())
-            return {};
-        for (const AssignTarget &target : statement.targets) {
-            if (isResultName(target.name) || target.name == u"ans"_s || Environment::isConstant(target.name)
-                || findBuiltinFunction(target.name)) {
-                return {};
-            }
-        }
         // On a copy, so assignments inside the expression change nothing
         // yet; the ones at the start would bind, which needs no assigning.
+        // What the statements before the last assign, the last one sees.
         Environment scratch = m_env;
-        const Value value = statement.value->evaluate(scratch);
+        QHash<QString, Value> earlier;
+        const FunctionPredicate base = functionPredicate();
+        Value value;
+        for (const QString &text : statements) {
+            const Statement statement = parseStatement(text, [&earlier, &base](const QString &name) {
+                return !earlier.contains(name) && base(name);
+            });
+            if (statement.isDefinition())
+                return {};
+            for (const AssignTarget &target : statement.targets) {
+                if (isResultName(target.name) || target.name == u"ans"_s || Environment::isConstant(target.name)
+                    || findBuiltinFunction(target.name)) {
+                    return {};
+                }
+            }
+            scratch.restoreFrames(earlier.isEmpty() ? QList<QHash<QString, Value>>() : QList{earlier});
+            if (statement.isMultiple()) {
+                const QList<Value> outputs = statement.outputs(scratch);
+                for (qsizetype i = 0; i < statement.outputNames.size(); ++i) {
+                    if (statement.outputNames[i] != u"~"_s)
+                        earlier.insert(statement.outputNames[i], outputs.value(i));
+                }
+                value = outputs.first();
+            } else {
+                value = statement.value->evaluate(scratch);
+                for (const AssignTarget &target : statement.targets)
+                    earlier.insert(target.name, value);
+            }
+        }
         if (!value.isArray() && !std::isfinite(value.at(0)))
             return {};
-        return formatValue(value);
+        return value;
     } catch (const CalcError &) {
         return {};
     }
@@ -262,7 +326,7 @@ QVariantList Calculator::completions(const QString &prefix) const
     for (const QString &name : m_sheet.variableNames()) {
         const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
         if (matches(name))
-            add(name, name, entry.error.isEmpty() ? formatValue(entry.value) : entry.error);
+            add(name, name, entry.error.isEmpty() ? formatValue(m_sheet.valueOf(m_sheet.ownerIndex(name), name)) : entry.error);
     }
     for (const QString &name : m_sheet.functionNames()) {
         const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
@@ -328,7 +392,7 @@ QList<std::pair<QString, Value>> Calculator::variableValues() const
     for (const QString &name : m_sheet.variableNames()) {
         const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
         if (entry.error.isEmpty())
-            values.append({name, entry.value});
+            values.append({name, m_sheet.valueOf(m_sheet.ownerIndex(name), name)});
     }
     return values;
 }
@@ -351,7 +415,7 @@ std::optional<Value> Calculator::currentValue(const QString &name) const
         const Worksheet::Entry &entry = m_sheet.entries()[owner];
         if (entry.definesFunction || !entry.error.isEmpty())
             return std::nullopt;
-        return entry.value;
+        return m_sheet.valueOf(owner, name);
     }
     const auto it = m_env.variables().constFind(name);
     if (it == m_env.variables().cend())
@@ -581,10 +645,12 @@ QHash<QString, int> Calculator::referenceCounts() const
         for (const QString &name : std::as_const(names))
             ++counts[name];
     }
-    // In a curve, x is the variable it is plotted over, not the user's.
+    // In a curve, x (or t, or x and y) is what it is plotted over, not the
+    // user's variable.
     for (const QString &curve : m_curves) {
         QSet<QString> names = Worksheet::referencedNames(curve);
-        names.remove(u"x"_s);
+        for (const QString &parameter : curveShape(curve).parameters)
+            names.remove(parameter);
         for (const QString &name : std::as_const(names))
             ++counts[name];
     }
@@ -687,7 +753,7 @@ void Calculator::clearHistory()
     for (const QString &name : m_sheet.variableNames()) {
         const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
         if (entry.error.isEmpty())
-            m_env.setVariable(name, entry.value);
+            m_env.setVariable(name, m_sheet.valueOf(m_sheet.ownerIndex(name), name));
     }
     QList<std::pair<QString, UserFunction>> functions;
     for (const QString &name : m_sheet.functionNames()) {
@@ -747,7 +813,7 @@ void Calculator::refreshVariables()
         // Bound by an entry: editing it changes that entry.
         const Worksheet::Entry &entry = m_sheet.entries()[owner];
         const QString definedBy = u"Defined by %1"_s.arg(entry.name());
-        entries.append({name, entry.error.isEmpty() ? formatValue(entry.value) : entry.error,
+        entries.append({name, entry.error.isEmpty() ? formatValue(m_sheet.valueOf(owner, name)) : entry.error,
                         usedBy.isEmpty() ? definedBy : u"%1, %2"_s.arg(definedBy, usedBy.toLower()), QString(),
                         false, name, m_sheet.valueSource(owner), used});
     }

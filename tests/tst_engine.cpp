@@ -337,6 +337,146 @@ private slots:
         QCOMPARE(errorOf(u"hypot([1 2], 3, 4)"_s), u"hypot takes 2 arguments"_s);
     }
 
+    void statisticsAlongDimensions()
+    {
+        // A matrix column by column, as MATLAB; a dimension picks.
+        QCOMPARE(value(u"sum([1 2; 3 4])"_s).source(), u"[4, 6]"_s);
+        QCOMPARE(value(u"sum([1 2; 3 4], 2)"_s).source(), u"[3; 7]"_s);
+        QCOMPARE(eval(u"sum([1 2 3], 2)"_s), 6.0);
+        QCOMPARE(value(u"sum([1 2 3], 1)"_s).source(), u"[1, 2, 3]"_s);
+        QCOMPARE(value(u"max([1 5; 7 2])"_s).source(), u"[7, 5]"_s);
+        QCOMPARE(value(u"max([1 5; 7 2], [], 2)"_s).source(), u"[5; 7]"_s);
+        QCOMPARE(value(u"mean([1 2; 3 4])"_s).source(), u"[2, 3]"_s);
+        QCOMPARE(eval(u"sum(sum([1 2; 3 4]))"_s), 10.0);
+        // Values side by side still go together.
+        QCOMPARE(eval(u"max([3 9 2], 4)"_s), 9.0);
+        QCOMPARE(eval(u"sum(1, 2, 3)"_s), 6.0);
+        QCOMPARE(eval(u"std([2 4 4 4 5 5 7 9])"_s), std::sqrt(32.0 / 7));
+        QCOMPARE(eval(u"stddev([2 4 4 4 5 5 7 9])"_s), 2.0);
+        QCOMPARE(eval(u"var([1 2 3 4])"_s), 5.0 / 3);
+        QCOMPARE(value(u"any([0 0; 0 1])"_s).source(), u"[0, 1]"_s);
+        QCOMPARE(eval(u"all([1 1 0])"_s), 0.0);
+        // Column by column, too.
+        QCOMPARE(value(u"cumsum([1 2; 3 4])"_s).source(), u"[1, 2; 4, 6]"_s);
+        QCOMPARE(value(u"sort([3 1; 1 2])"_s).source(), u"[1, 1; 3, 2]"_s);
+        QCOMPARE(value(u"diff([1 2; 4 8; 9 9])"_s).source(), u"[3, 6; 5, 1]"_s);
+        QCOMPARE(value(u"flip([1 2; 3 4])"_s).source(), u"[3, 4; 1, 2]"_s);
+        QCOMPARE(value(u"find([0 3 0 5])"_s).source(), u"[2, 4]"_s);
+        QCOMPARE(eval(u"isequal([1 2], [1 2])"_s), 1.0);
+        QCOMPARE(eval(u"isequal([1 2], [1; 2])"_s), 0.0);
+    }
+
+    void calculus()
+    {
+        auto close = [this](const QString &text, Number expected, Number tolerance = 1e-9) {
+            const Number got = eval(text);
+            if (std::fabs(got - expected) > tolerance)
+                qWarning("%s gave %.17g, not %.17g", qPrintable(text), got, expected);
+            return std::fabs(got - expected) <= tolerance;
+        };
+        QVERIFY(close(u"integral(@(x) x^2, 0, 3)"_s, 9));
+        QVERIFY(close(u"integral(sin, 0, pi)"_s, 2));
+        QVERIFY(close(u"integral(@sin, pi, 0)"_s, -2));
+        QVERIFY(close(u"integral(@(t) exp(-t^2), -5, 5)"_s, std::sqrt(std::numbers::pi), 1e-9));
+        QVERIFY(close(u"integral(@(x) sqrt(x), 0, 1)"_s, 2.0 / 3, 1e-8));
+        const Statement cube = parseStatement(u"g(x) = x^3"_s);
+        env.defineFunction(u"g"_s, {cube.parameters, cube.expr, cube.bodySource});
+        QVERIFY(close(u"integral(g, 0, 2)"_s, 4));
+        env.setVariable(u"k"_s, 3);
+        QVERIFY(close(u"integral(@(x) k x, 0, 2)"_s, 6));
+        QVERIFY(close(u"fzero(@(x) cos(x) - x, 1)"_s, 0.739085133215160641655312, 1e-12));
+        QVERIFY(close(u"fzero(@(x) x^2 - 2, [0, 2])"_s, std::sqrt(2.0), 1e-12));
+        QVERIFY(close(u"fzero(g, 0.5)"_s, 0, 1e-6));
+        QCOMPARE(errorOf(u"fzero(@(x) x^2 + 1, [0, 1])"_s), u"fzero needs the function to change sign between 0 and 1"_s);
+        QCOMPARE(errorOf(u"integral(2, 0, 1)"_s), u"integral needs a function first: integral(f, …) or integral(@(x) x^2, …)"_s);
+        QCOMPARE(errorOf(u"integral(k, 0, 1)"_s), u"k is not a function"_s);
+        QCOMPARE(errorOf(u"@(x) x + 1"_s), u"@(x) … is only for what takes a function, such as integral"_s);
+        QCOMPARE(errorOf(u"integral(@(x) 1 / x, -1, 1)"_s), u"Division by zero"_s);
+
+        env.setVariable(u"p"_s, value(u"polyfit([0 1 2], [1 3 5], 1)"_s));
+        QVERIFY(close(u"p(1)"_s, 2));
+        QVERIFY(close(u"p(2)"_s, 1));
+        env.setVariable(u"p"_s, value(u"polyfit([0 1 2 3], [0 1 4 9], 2)"_s));
+        QVERIFY(close(u"p(1)"_s, 1));
+        QVERIFY(close(u"p(3)"_s, 0));
+        QCOMPARE(value(u"polyval([1 0 -1], [2 3])"_s).source(), u"[3, 8]"_s);
+        QCOMPARE(value(u"roots([1 -3 2])"_s).source(), u"[2; 1]"_s);
+        QCOMPARE(value(u"roots([1 0 0])"_s).source(), u"[0; 0]"_s);
+        QCOMPARE(errorOf(u"roots([1 0 1])"_s), u"The polynomial has complex roots, which reckon cannot show"_s);
+        QCOMPARE(value(u"interp1([1 2 3], [10 20 40], [1.5 2.5])"_s).source(), u"[15, 30]"_s);
+        QVERIFY(std::isnan(eval(u"interp1([1 2], [1 2], 5)"_s)));
+        QCOMPARE(eval(u"trapz([1 2 3])"_s), 4.0);
+        QCOMPARE(eval(u"trapz([0 2], [1 3])"_s), 4.0);
+    }
+
+    void matrixFunctions()
+    {
+        auto near = [this](const QString &text, const QString &expected) {
+            const Value a = value(text);
+            const Value b = value(expected);
+            if (a.rows() != b.rows() || a.cols() != b.cols())
+                return false;
+            for (qsizetype i = 0; i < a.size(); ++i) {
+                if (std::fabs(a.at(i) - b.at(i)) > 1e-9)
+                    return false;
+            }
+            return true;
+        };
+        env.setVariable(u"A"_s, value(u"[4 1 2; 1 3 0; 2 0 5]"_s));
+        env.setVariable(u"B"_s, value(u"[1 2; 3 4; 5 6]"_s));
+        // Each decomposition puts A back together.
+        auto outputs = [this](const QString &text, int count) {
+            const Statement statement = parseStatement(u"[a, b, c] = "_s + text, env.callPredicate());
+            Q_UNUSED(statement)
+            QList<Value> values;
+            const QString name = text.section(u'(', 0, 0);
+            const QList<Value> arguments{value(text.section(u'(', 1).chopped(1))};
+            return env.callMultiple(name, arguments, count);
+        };
+        const QList<Value> eig = outputs(u"eig(A)"_s, 2);
+        env.setVariable(u"V"_s, eig[0]);
+        env.setVariable(u"D"_s, eig[1]);
+        QVERIFY(near(u"A * V"_s, u"V * D"_s));
+        QVERIFY(near(u"V' * V"_s, u"eye(3)"_s));
+        env.setVariable(u"N"_s, value(u"[2 1; 0 3]"_s));
+        const QList<Value> eigN = outputs(u"eig(N)"_s, 2);
+        env.setVariable(u"V"_s, eigN[0]);
+        env.setVariable(u"D"_s, eigN[1]);
+        QVERIFY(near(u"N * V"_s, u"V * D"_s));
+        QCOMPARE(value(u"diag(D)"_s).source(), u"[2; 3]"_s);
+        const QList<Value> svd = outputs(u"svd(B)"_s, 3);
+        env.setVariable(u"U"_s, svd[0]);
+        env.setVariable(u"S"_s, svd[1]);
+        env.setVariable(u"W"_s, svd[2]);
+        QCOMPARE(svd[0].sizeText(), u"3×3"_s);
+        QCOMPARE(svd[1].sizeText(), u"3×2"_s);
+        QVERIFY(near(u"U * S * W'"_s, u"B"_s));
+        QVERIFY(near(u"U' * U"_s, u"eye(3)"_s));
+        QVERIFY(near(u"svd(B)"_s, u"[sqrt(S(1, 1))^2; S(2, 2)]"_s));
+        const QList<Value> qr = outputs(u"qr(B)"_s, 2);
+        env.setVariable(u"Q"_s, qr[0]);
+        env.setVariable(u"R"_s, qr[1]);
+        QVERIFY(near(u"Q * R"_s, u"B"_s));
+        QCOMPARE(value(u"R(3, 1:2)"_s).source(), u"[0, 0]"_s);
+        const QList<Value> lu = outputs(u"lu(A)"_s, 3);
+        env.setVariable(u"L"_s, lu[0]);
+        env.setVariable(u"U"_s, lu[1]);
+        env.setVariable(u"P"_s, lu[2]);
+        QVERIFY(near(u"L * U"_s, u"P * A"_s));
+        QVERIFY(near(u"null([1 1; 1 1])"_s, u"[1; -1] / sqrt(2)"_s));
+        QCOMPARE(value(u"null(eye(2))"_s).sizeText(), u"2×0"_s);
+        QVERIFY(near(u"pinv(B) * B"_s, u"eye(2)"_s));
+        QVERIFY(near(u"pinv([1 2; 2 4])"_s, u"[1 2; 2 4] / 25"_s));
+        QVERIFY(std::fabs(eval(u"cond([1 0; 0 100])"_s) - 100) < 1e-9);
+        QVERIFY(std::isinf(eval(u"cond([1 2; 2 4])"_s)));
+        QCOMPARE(value(u"kron([1 2], [1; 10])"_s).source(), u"[1, 2; 10, 20]"_s);
+        QVERIFY(near(u"expm([0 0; 0 1])"_s, u"[1 0; 0 e]"_s));
+        QVERIFY(near(u"expm([0 -pi; pi 0])"_s, u"-eye(2)"_s));
+        QCOMPARE(outputs(u"max([3 9 9])"_s, 2)[1].at(0), 2.0);
+        QCOMPARE(outputs(u"sort([30 10 20])"_s, 2)[1].source(), u"[2, 3, 1]"_s);
+        QCOMPARE(outputs(u"find([0 1; 1 0])"_s, 2)[0].source(), u"[2; 1]"_s);
+    }
+
     void matrices()
     {
         using L = QList<Number>;
@@ -421,7 +561,7 @@ private slots:
         QCOMPARE(eval(u"norm([3 0; 0 4])"_s), 4.0);
         QCOMPARE(value(u"transpose(1:2)"_s).source(), u"[1; 2]"_s);
         QCOMPARE(value(u"sqrt([4 9; 16 25])"_s).source(), u"[2, 3; 4, 5]"_s);
-        QCOMPARE(eval(u"sum([1 2; 3 4])"_s), 10.0);
+        QCOMPARE(value(u"sum([1 2; 3 4])"_s).source(), u"[4, 6]"_s);
 
         int position = -1;
         QCOMPARE(errorOf(u"[1 2; 3]"_s), u"Rows need as many columns, not 2 and 1"_s);
