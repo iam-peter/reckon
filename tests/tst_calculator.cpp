@@ -1106,6 +1106,118 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(fails(u"axis('sideways')"_s));
     }
 
+    void threeDimensions()
+    {
+        Calculator calc;
+        ScriptEngine *script = calc.script();
+        Figure *figure = script->figure();
+        auto ax = [figure] { return figure->current(); };
+        auto run = [&](const QString &code) {
+            script->clearOutput();
+            const bool ok = script->run(code);
+            if (!ok)
+                qWarning().noquote() << script->output();
+            return ok;
+        };
+        auto fails = [&](const QString &code) {
+            script->clearOutput();
+            return !script->run(code) && script->output().contains(u"Error"_s);
+        };
+        using Kind = Axes::Kind;
+
+        // plot3: lines through points in space, MATLAB's view of them.
+        QVERIFY(run(u"plot3([1, 2, 3], [4, 5, 6], [7, 8, 9], 'r-o')"_s));
+        QVERIFY(ax()->threeD());
+        QVERIFY(ax()->fitted());
+        QCOMPARE(ax()->series()[0].points[1], QPointF(2, 5));
+        QCOMPARE(ax()->series()[0].zs, (QList<double>{7, 8, 9}));
+        QCOMPARE(ax()->series()[0].color, u"#ff0000"_s);
+        QCOMPARE(ax()->azimuth(), -37.5);
+        QCOMPARE(ax()->elevation(), 30.0);
+        // Rows of matrices are series; one row goes with all.
+        QVERIFY(run(u"plot3([1, 2], [[1, 2], [3, 4]], [[5, 6], [7, 8]], 'LineWidth', 2)"_s));
+        QCOMPARE(ax()->count(), 2);
+        QCOMPARE(ax()->series()[1].points[0], QPointF(1, 3));
+        QCOMPARE(ax()->series()[1].lineWidth, 2.0);
+        // A plain plot on held 3D axes joins them; without hold it is 2D.
+        QVERIFY(run(u"plot3([1], [1], [1]); hold('on'); plot([1, 2])"_s));
+        QVERIFY(ax()->threeD());
+        QVERIFY(run(u"plot3([1], [1], [1]); plot([1, 2])"_s));
+        QVERIFY(!ax()->threeD());
+        QVERIFY(fails(u"plot3([1, 2], [1, 2])"_s));
+        QVERIFY(fails(u"plot3([1, 2], [1, 2], [1])"_s));
+
+        // scatter3 takes what scatter takes, with z.
+        QVERIFY(run(u"scatter3([1, 2], [3, 4], [5, 6], 100, 'r', 'filled')"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Scatter);
+        QCOMPARE(ax()->series()[0].zs, (QList<double>{5, 6}));
+        QCOMPARE(ax()->series()[0].markerSize, 10.0);
+        QCOMPARE(ax()->series()[0].markerFace, u"fill"_s);
+        QVERIFY(fails(u"scatter3([1, 2], [3, 4], [5])"_s));
+
+        // surf and mesh: a grid of points, row by row, colored by height.
+        QVERIFY(run(u"surf([[1, 2, 3], [4, 5, 6]])"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Surface);
+        QCOMPARE(ax()->series()[0].columns, 3);
+        QCOMPARE(ax()->series()[0].points[4], QPointF(2, 2));
+        QCOMPARE(ax()->series()[0].zs[4], 5.0);
+        QCOMPARE(ax()->series()[0].faceColor, u"flat"_s);
+        QVERIFY(ax()->series()[0].edgeColor.isEmpty());
+        QCOMPARE(ax()->colorMin(), 1.0);
+        QCOMPARE(ax()->colorMax(), 6.0);
+        QVERIFY(ax()->threeD());
+        QVERIFY(run(u"const [X, Y] = meshgrid([0, 10, 20], [5, 6]); "
+                    "surf(X, Y, peaks(X, Y), [[1, 1, 1], [2, 2, 2]], 'EdgeColor', 'none', 'FaceAlpha', 0.5)"_s));
+        QCOMPARE(ax()->series()[0].points[5], QPointF(20, 6));
+        QCOMPARE(ax()->series()[0].colorValues[5], 2.0);
+        QCOMPARE(ax()->series()[0].edgeColor, u"none"_s);
+        QCOMPARE(ax()->series()[0].faceAlpha, 0.5);
+        QVERIFY(run(u"surf([0, 1, 2], [5, 6], [[1, 2, 3], [4, 5, 6]], 'FaceColor', 'interp')"_s));
+        QCOMPARE(ax()->series()[0].points[3], QPointF(0, 6));
+        QCOMPARE(ax()->series()[0].faceColor, u"interp"_s);
+        QVERIFY(run(u"mesh(peaks(10))"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Mesh);
+        QCOMPARE(ax()->series()[0].faceColor, u"background"_s);
+        QCOMPARE(ax()->series()[0].edgeColor, u"flat"_s);
+        QVERIFY(run(u"surf(peaks(10)); shading('interp')"_s));
+        QCOMPARE(ax()->series()[0].faceColor, u"interp"_s);
+        QCOMPARE(ax()->series()[0].edgeColor, u"none"_s);
+        QVERIFY(run(u"surf(peaks(10)); shading('flat'); shading('faceted')"_s));
+        QCOMPARE(ax()->series()[0].faceColor, u"flat"_s);
+        QVERIFY(ax()->series()[0].edgeColor.isEmpty());
+        QVERIFY(run(u"fsurf((x, y) => x * y, [0, 1])"_s));
+        QCOMPARE(ax()->series()[0].columns, 35);
+        QCOMPARE(ax()->series()[0].zs.last(), 1.0);
+        QVERIFY(run(u"fmesh((x, y) => x + y)"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Mesh);
+        QCOMPARE(ax()->series()[0].points.first(), QPointF(-5, -5));
+        QVERIFY(fails(u"surf([[1, 2]])"_s));
+        QVERIFY(fails(u"surf([[1, 2], [3, 4]], [[1, 2]])"_s));
+        QVERIFY(fails(u"surf([1, 2, 3], [1, 2], [[1, 2], [3, 4]])"_s));
+        QVERIFY(fails(u"surf(peaks(3), 'FaceColor', 'shiny')"_s));
+        QVERIFY(fails(u"fsurf('x * y')"_s));
+        QVERIFY(fails(u"shading('glossy')"_s));
+
+        // view, zlabel, zlim and 3D limits.
+        script->clearOutput();
+        QVERIFY(run(u"surf(peaks(5)); view(45, 60); zlabel('height'); zlim([-10, 10]); print(view().join(' '))"_s));
+        QVERIFY(script->output().contains(u"45 60"_s));
+        QCOMPARE(ax()->zLabel(), u"height"_s);
+        QCOMPARE(ax()->zLimits(), (QList<double>{-10, 10}));
+        QVERIFY(run(u"surf(peaks(5)); view(2)"_s));
+        QCOMPARE(ax()->azimuth(), 0.0);
+        QCOMPARE(ax()->elevation(), 90.0);
+        QVERIFY(run(u"surf(peaks(5)); view([10, 120]); axis([0, 1, 0, 2, 0, 3])"_s));
+        QCOMPARE(ax()->elevation(), 90.0);
+        QCOMPARE(ax()->zLimits(), (QList<double>{0, 3}));
+        QCOMPARE(ax()->limits()[3], 2.0);
+        QVERIFY(run(u"surf(peaks(5)); view(30, 20); view(3)"_s));
+        QCOMPARE(ax()->azimuth(), -37.5);
+        QVERIFY(fails(u"view(1)"_s));
+        QVERIFY(fails(u"zlim([2, 1])"_s));
+        QVERIFY(fails(u"axis([0, 1, 0, 1, 2, 1])"_s));
+    }
+
     void scriptLibrary()
     {
         QTemporaryDir dir;

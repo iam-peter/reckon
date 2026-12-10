@@ -75,7 +75,8 @@ ColumnLayout {
 //   semilogx, semilogy, loglog, scatter, bar, barh, histogram, stem,
 //   stairs, area, polarplot, rlim, contour, contourf, fcontour,
 //   imagesc, heatmap, colorbar, clim, colormap, subplot, sgtitle,
-//   meshgrid, peaks, and figure() to start over
+//   meshgrid, peaks, plot3, scatter3, surf, mesh, fsurf, fmesh,
+//   view, zlabel, zlim, shading, and figure() to start over
 // Each run starts with an empty figure; the chart button copies its
 // curves of expressions to the Graph tab. A script named "startup" runs
 // when Reckon starts, a good place for functions used often.

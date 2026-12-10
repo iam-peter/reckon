@@ -551,6 +551,23 @@ QString Figure::fplot(const QJSValue &args)
 
 QString Figure::scatter(const QVariantList &args)
 {
+    return scatterWith(args, nullptr);
+}
+
+QString Figure::scatter3(const QVariantList &args)
+{
+    if (args.size() < 3 || !isData(args[0]) || !isData(args[1]) || !isData(args[2]))
+        return u"scatter3 needs x, y and z, such as scatter3(x, y, z)"_s;
+    const auto z = vector(args[2]);
+    if (!z)
+        return u"Expected numbers or arrays of them"_s;
+    QVariantList rest = args;
+    rest.removeAt(2);
+    return scatterWith(rest, &*z);
+}
+
+QString Figure::scatterWith(const QVariantList &args, const QList<double> *zs)
+{
     if (args.size() < 2 || !isData(args[0]) || !isData(args[1]))
         return u"scatter needs x and y, such as scatter(x, y)"_s;
     const auto x = vector(args[0]);
@@ -560,8 +577,12 @@ QString Figure::scatter(const QVariantList &args)
     if (x->size() != y->size())
         return u"x has %1 values and y %2"_s.arg(x->size()).arg(y->size());
     const qsizetype n = x->size();
+    if (zs && zs->size() != n)
+        return u"x has %1 values and z %2"_s.arg(n).arg(zs->size());
     Axes::Series series;
     series.kind = Axes::Kind::Scatter;
+    if (zs)
+        series.zs = *zs;
     series.isData = true;
     series.lineStyle = u"none"_s;
     series.marker = u"o"_s;
@@ -1100,7 +1121,7 @@ QString Figure::setText(const QString &which, const QString &text)
         emit changed();
         return {};
     }
-    if (which != u"title" && which != u"xlabel" && which != u"ylabel")
+    if (which != u"title" && which != u"xlabel" && which != u"ylabel" && which != u"zlabel")
         return u"There is no %1"_s.arg(which);
     current()->setText(which, text);
     return {};
@@ -1196,28 +1217,39 @@ QString Figure::setAxis(const QVariantList &args)
     QList<double> limits = axes->limits();
     bool equal = axes->equal();
     bool tight = axes->tight();
+    QList<double> zLimits = axes->zLimits();
     const QList<double> automatic{Axes::Auto, Axes::Auto, Axes::Auto, Axes::Auto};
     for (const QVariant &arg : args) {
         if (isList(arg)) {
+            // With zmin and zmax too for 3D axes.
             const auto values = vector(arg);
-            if (!values || values->size() != 4)
-                return u"axis takes [xmin, xmax, ymin, ymax]"_s;
-            const QList<double> &v = *values;
-            for (int k = 0; k < 4; ++k)
-                limits[k] = std::isinf(v[k]) ? Axes::Auto : v[k];
-            if ((!std::isnan(limits[0]) && !std::isnan(limits[1]) && !(limits[0] < limits[1]))
-                || (!std::isnan(limits[2]) && !std::isnan(limits[3]) && !(limits[2] < limits[3]))) {
-                return u"axis needs xmin < xmax and ymin < ymax"_s;
+            if (!values || (values->size() != 4 && values->size() != 6))
+                return u"axis takes [xmin, xmax, ymin, ymax] or [xmin, xmax, ymin, ymax, zmin, zmax]"_s;
+            QList<double> v = *values;
+            for (double &one : v) {
+                if (std::isinf(one))
+                    one = Axes::Auto;
             }
+            for (int k = 0; k < v.size(); k += 2) {
+                if (!std::isnan(v[k]) && !std::isnan(v[k + 1]) && !(v[k] < v[k + 1]))
+                    return u"axis needs each min below its max"_s;
+            }
+            limits = v.mid(0, 4);
+            if (v.size() == 6)
+                zLimits = v.mid(4, 2);
             continue;
         }
         const QString option = arg.toString().toLower();
         if (option == u"auto") {
             limits = automatic;
+            zLimits = {Axes::Auto, Axes::Auto};
             tight = false;
         } else if (option == u"tight") {
             limits = automatic;
+            zLimits = {Axes::Auto, Axes::Auto};
             tight = true;
+        } else if (option == u"vis3d") {
+            // The size kept while rotating, which here it always is.
         } else if (option == u"padded" || option == u"tickaligned") {
             tight = false;
         } else if (option == u"equal") {
@@ -1235,13 +1267,14 @@ QString Figure::setAxis(const QVariantList &args)
                    "\"normal\", \"ij\" or \"xy\", not %1"_s.arg(arg.toString());
         }
     }
+    axes->setZLimits(zLimits);
     axes->setView(limits, equal, tight);
     return {};
 }
 
 QString Figure::setLimits(int axis, const QVariant &value)
 {
-    const QString name = axis == 0 ? u"xlim"_s : axis == 1 ? u"ylim"_s : u"rlim"_s;
+    const QString name = axis == 0 ? u"xlim"_s : axis == 1 ? u"ylim"_s : axis == 2 ? u"rlim"_s : u"zlim"_s;
     double low = Axes::Auto;
     double high = Axes::Auto;
     if (isText(value)) {
@@ -1262,6 +1295,10 @@ QString Figure::setLimits(int axis, const QVariant &value)
         if (!std::isnan(low) && low != 0)
             return u"rlim starts at 0 here, such as rlim([0, 2])"_s;
         axes->setRLimit(high);
+        return {};
+    }
+    if (axis == 3) {
+        axes->setZLimits({low, high});
         return {};
     }
     QList<double> limits = axes->limits();
@@ -1760,4 +1797,206 @@ QVariantList Figure::ticks(int axis)
     for (double tick : current()->ticks(axis))
         list.append(tick);
     return list;
+}
+
+QString Figure::plot3(const QVariantList &args)
+{
+    QList<Axes::Series> added;
+    qsizetype i = 0;
+    while (i < args.size() && isData(args[i])) {
+        if (i + 2 >= args.size() || !isData(args[i + 1]) || !isData(args[i + 2]))
+            return u"plot3 takes x, y and z, such as plot3(x, y, z)"_s;
+        // Each a vector, or a matrix of a series per row; one row goes
+        // with every row of the others.
+        QList<QList<QList<double>>> xyz;
+        for (int k = 0; k < 3; ++k) {
+            const auto parsed = rows(args[i + k]);
+            if (!parsed)
+                return u"Expected numbers or arrays of them"_s;
+            xyz.append(*parsed);
+        }
+        i += 3;
+        const qsizetype count = std::max({xyz[0].size(), xyz[1].size(), xyz[2].size()});
+        for (const auto &one : std::as_const(xyz)) {
+            if (one.size() != 1 && one.size() != count)
+                return u"x, y and z need as many rows, or one"_s;
+        }
+        std::optional<LineSpec> spec;
+        if (i < args.size() && isText(args[i])) {
+            spec = lineSpec(args[i].toString());
+            if (spec)
+                ++i;
+        }
+        for (qsizetype r = 0; r < count; ++r) {
+            const QList<double> &x = xyz[0][xyz[0].size() == 1 ? 0 : r];
+            const QList<double> &y = xyz[1][xyz[1].size() == 1 ? 0 : r];
+            const QList<double> &z = xyz[2][xyz[2].size() == 1 ? 0 : r];
+            if (x.size() != y.size() || x.size() != z.size())
+                return u"x, y and z have %1, %2 and %3 values"_s.arg(x.size()).arg(y.size()).arg(z.size());
+            Axes::Series series;
+            series.isData = true;
+            for (qsizetype k = 0; k < x.size(); ++k)
+                series.points.append({x[k], y[k]});
+            series.zs = z;
+            if (spec)
+                apply(series, *spec);
+            added.append(series);
+        }
+    }
+    if (added.isEmpty())
+        return u"plot3 needs data, such as plot3(x, y, z)"_s;
+    if (const QString error = applyOptions(added, args, i); !error.isEmpty())
+        return error;
+    return current()->add(added, false);
+}
+
+QString Figure::surface(const QVariantList &args, bool mesh)
+{
+    const QString name = mesh ? u"mesh"_s : u"surf"_s;
+    if (args.isEmpty() || (!isMatrix(args[0]) && !(args.size() >= 3 && isMatrix(args[2]))))
+        return u"%1 needs a matrix of heights, such as %1(peaks(30))"_s.arg(name);
+    qsizetype i = 0;
+    const QVariant *xArg = nullptr;
+    const QVariant *yArg = nullptr;
+    if (args.size() >= 3 && isData(args[0]) && isData(args[1]) && isMatrix(args[2])) {
+        xArg = &args[0];
+        yArg = &args[1];
+        i = 2;
+    }
+    QList<QList<double>> z;
+    if (const QString error = matrixOf(args[i++], &z); !error.isEmpty())
+        return error;
+    const qsizetype rowCount = z.size();
+    const qsizetype columnCount = z.first().size();
+    if (rowCount < 2 || columnCount < 2)
+        return u"%1 needs at least 2 by 2 heights"_s.arg(name);
+    // Colors from their own matrix, or the heights.
+    QList<QList<double>> c = z;
+    if (i < args.size() && isMatrix(args[i])) {
+        if (const QString error = matrixOf(args[i++], &c); !error.isEmpty())
+            return error;
+        if (c.size() != rowCount || c.first().size() != columnCount)
+            return u"The colors need as many rows and columns as the heights"_s;
+    }
+    // Where each point is: vectors across and down, or a matrix each.
+    auto coordinate = [&](const QVariant *arg, bool across, QList<double> *out) -> QString {
+        out->clear();
+        if (!arg) {
+            for (qsizetype r = 0; r < rowCount; ++r) {
+                for (qsizetype k = 0; k < columnCount; ++k)
+                    out->append(double(across ? k + 1 : r + 1));
+            }
+            return {};
+        }
+        if (isMatrix(*arg)) {
+            QList<QList<double>> matrix;
+            if (const QString error = matrixOf(*arg, &matrix); !error.isEmpty())
+                return error;
+            if (matrix.size() == rowCount && matrix.first().size() == columnCount) {
+                for (const QList<double> &row : std::as_const(matrix))
+                    out->append(row);
+                return {};
+            }
+        }
+        QList<double> places;
+        if (const QString error = placesOf(*arg, across ? columnCount : rowCount, across, &places); !error.isEmpty())
+            return error;
+        for (qsizetype r = 0; r < rowCount; ++r) {
+            for (qsizetype k = 0; k < columnCount; ++k)
+                out->append(places[across ? k : r]);
+        }
+        return {};
+    };
+    QList<double> xs;
+    QList<double> ys;
+    if (const QString error = coordinate(xArg, true, &xs); !error.isEmpty())
+        return error;
+    if (const QString error = coordinate(yArg, false, &ys); !error.isEmpty())
+        return error;
+
+    Axes::Series series;
+    series.kind = mesh ? Axes::Kind::Mesh : Axes::Kind::Surface;
+    series.isData = true;
+    series.columns = columnCount;
+    for (qsizetype r = 0; r < rowCount; ++r) {
+        for (qsizetype k = 0; k < columnCount; ++k) {
+            series.points.append({xs[r * columnCount + k], ys[r * columnCount + k]});
+            series.zs.append(z[r][k]);
+            series.colorValues.append(c[r][k]);
+        }
+    }
+    // surf: patches in the colormap's colors with black edges; mesh: the
+    // edges in those colors over patches of the background.
+    series.faceColor = mesh ? u"background"_s : u"flat"_s;
+    series.edgeColor = mesh ? u"flat"_s : QString();
+    series.lineWidth = 0.5;
+    if (i < args.size() && isText(args[i])) {
+        if (const auto spec = lineSpec(args[i].toString())) {
+            apply(series, *spec);
+            if (!spec->color.isEmpty())
+                series.edgeColor = spec->color;
+            ++i;
+        }
+    }
+    QVariantMap own;
+    QVariantList rest;
+    if (const QString error = splitOptions(args, i, {u"facecolor"_s, u"edgecolor"_s}, &own, &rest); !error.isEmpty())
+        return error;
+    for (const QString &option : {u"facecolor"_s, u"edgecolor"_s}) {
+        if (!own.contains(option))
+            continue;
+        const QVariant value = own.value(option);
+        const QString text = value.toString().toLower();
+        QString color;
+        if (isText(value) && (text == u"flat" || text == u"interp" || text == u"none")) {
+            color = text;
+        } else if (const auto parsed = colorOf(value)) {
+            color = *parsed;
+        } else {
+            return u"%1 is not a color, \"flat\", \"interp\" or \"none\""_s.arg(value.toString());
+        }
+        (option == u"facecolor" ? series.faceColor : series.edgeColor) = color;
+    }
+    QList<Axes::Series> added{series};
+    if (const QString error = applyOptions(added, rest, 0); !error.isEmpty())
+        return error;
+    return current()->add(added, false);
+}
+
+QString Figure::setView(const QVariantList &args)
+{
+    QList<double> values;
+    for (const QVariant &arg : args) {
+        const auto parsed = vector(arg);
+        if (!parsed)
+            return u"view takes an azimuth and an elevation, such as view(45, 30), or 2 or 3"_s;
+        values.append(*parsed);
+    }
+    double azimuth = Axes::DefaultAzimuth;
+    double elevation = Axes::DefaultElevation;
+    if (values.size() == 1 && values[0] == 2) {
+        azimuth = 0;
+        elevation = 90;
+    } else if (values.size() == 2 && std::isfinite(values[0]) && std::isfinite(values[1])) {
+        azimuth = values[0];
+        elevation = std::clamp(values[1], -90.0, 90.0);
+    } else if (!(values.size() == 1 && values[0] == 3)) {
+        return u"view takes an azimuth and an elevation, such as view(45, 30), or 2 or 3"_s;
+    }
+    current()->setViewAngles(azimuth, elevation);
+    return {};
+}
+
+QVariantList Figure::viewAngles()
+{
+    return {current()->azimuth(), current()->elevation()};
+}
+
+QString Figure::setShading(const QString &mode)
+{
+    const QString lower = mode.toLower();
+    if (lower != u"flat" && lower != u"faceted" && lower != u"interp")
+        return u"shading takes \"flat\", \"faceted\" or \"interp\""_s;
+    current()->setShading(lower);
+    return {};
 }

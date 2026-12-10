@@ -49,6 +49,13 @@ class GraphView : public QQuickPaintedItem
     Q_PROPERTY(bool polar READ polar NOTIFY rangeChanged)
     // y downwards, as images and axis("ij") have it.
     Q_PROPERTY(bool yReverse READ yReverse NOTIFY rangeChanged)
+    // 3D axes, the box they show along z, and where they are seen from,
+    // which dragging turns.
+    Q_PROPERTY(bool threeD READ threeD NOTIFY rangeChanged)
+    Q_PROPERTY(qreal zMin READ zMin NOTIFY rangeChanged)
+    Q_PROPERTY(qreal zMax READ zMax NOTIFY rangeChanged)
+    Q_PROPERTY(qreal azimuth READ azimuth NOTIFY rangeChanged)
+    Q_PROPERTY(qreal elevation READ elevation NOTIFY rangeChanged)
     Q_PROPERTY(bool showGrid MEMBER m_showGrid NOTIFY styleChanged)
     Q_PROPERTY(QColor backgroundColor MEMBER m_backgroundColor NOTIFY styleChanged)
     Q_PROPERTY(QColor gridColor MEMBER m_gridColor NOTIFY styleChanged)
@@ -82,6 +89,11 @@ public:
     bool yLog() const { return m_yLog; }
     bool polar() const { return m_polar; }
     bool yReverse() const { return m_yReverse; }
+    bool threeD() const { return m_threeD; }
+    qreal zMin() const { return m_zMin; }
+    qreal zMax() const { return m_zMax; }
+    qreal azimuth() const { return m_azimuth; }
+    qreal elevation() const { return m_elevation; }
     QStringList errors() const { return m_errors; }
     bool hovering() const { return m_hovering; }
     qreal hoverX() const { return m_hoverX; }
@@ -169,6 +181,13 @@ private:
         QList<QColor> fillColors;
         bool levelColors = false;
         bool showText = false;
+        // In 3D: z for each point; a surface's columns, how its patches
+        // and edges are colored, and each point's color.
+        QList<double> zs;
+        qsizetype columns = 0;
+        QString faceMode;
+        QString edgeMode;
+        QList<QColor> vertexColors;
         bool visible = true;
     };
 
@@ -212,6 +231,28 @@ private:
     QPointF toPixel(QPointF point) const;
     void paintHover(QPainter *painter);
 
+    // 3D, in GraphView3D.cpp: the box seen from the view's angles, as a
+    // unit cube or with axis equal's proportions, fitted into the item.
+    struct Projection
+    {
+        // Across, up and towards the viewer, for each of x, y and z.
+        double rows[3][3];
+        double low[3];
+        double span[3];
+        double size[3];
+        QPointF center;
+        qreal scale = 1;
+        // From data to the box around the middle, half a size each way.
+        void toBox(const double data[3], double box[3]) const;
+        QPointF toPixel(const double box[3], double *depth = nullptr) const;
+        QPointF dataToPixel(double x, double y, double z, double *depth = nullptr) const;
+    };
+    Projection projection() const;
+    void fit3D();
+    void paint3D(QPainter *painter);
+    void paintAxes3D(QPainter *painter, const Projection &view);
+    void paintHover3D(QPainter *painter);
+
     Calculator *m_calculator = nullptr;
     QVariantList m_curves;
     QPointer<Axes> m_axes;
@@ -226,6 +267,16 @@ private:
     bool m_yLog = false;
     bool m_polar = false;
     bool m_yReverse = false;
+    bool m_threeD = false;
+    qreal m_zMin = 0;
+    qreal m_zMax = 1;
+    qreal m_azimuth = Axes::DefaultAzimuth;
+    qreal m_elevation = Axes::DefaultElevation;
+    // The 3D box's size beyond what fits, from zooming.
+    qreal m_zoom3D = 1;
+    bool m_rotating = false;
+    qreal m_dragAzimuth = 0;
+    qreal m_dragElevation = 0;
     // Whether the figure's view is in charge, and whether the user moved
     // away from it.
     bool m_fitting = false;

@@ -62,7 +62,7 @@ qt_add_qml_module(reckon_ui
         qml/SplitterHandle.qml
         qml/PanelHeader.qml
     SOURCES
-        ui/GraphView.h ui/GraphView.cpp
+        ui/GraphView.h ui/GraphView.cpp ui/GraphView3D.cpp
         ui/PlotStyle.h ui/PlotStyle.cpp
         ui/ColorBar.h ui/ColorBar.cpp
         ui/SeriesSwatch.h ui/SeriesSwatch.cpp

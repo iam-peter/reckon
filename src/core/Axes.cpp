@@ -28,6 +28,10 @@ QString kindName(Axes::Kind kind)
         return u"contourf"_s;
     case Axes::Kind::Image:
         return u"image"_s;
+    case Axes::Kind::Surface:
+        return u"surface"_s;
+    case Axes::Kind::Mesh:
+        return u"mesh"_s;
     }
     return u"line"_s;
 }
@@ -85,7 +89,7 @@ QVariantList Axes::limitList() const
 
 bool Axes::fitted() const
 {
-    if (m_xLog || m_yLog || m_equal || m_tight || m_polar)
+    if (m_xLog || m_yLog || m_equal || m_tight || m_polar || threeD())
         return true;
     for (double limit : m_limits) {
         if (!std::isnan(limit))
@@ -104,6 +108,10 @@ void Axes::reset()
     m_title.clear();
     m_xLabel.clear();
     m_yLabel.clear();
+    m_zLabel.clear();
+    m_azimuth = DefaultAzimuth;
+    m_elevation = DefaultElevation;
+    m_zLimits = {Auto, Auto};
     m_legend = false;
     m_grid = -1;
     m_xLog = false;
@@ -157,6 +165,8 @@ void Axes::setText(const QString &which, const QString &text)
         m_xLabel = text;
     else if (which == u"ylabel")
         m_yLabel = text;
+    else if (which == u"zlabel")
+        m_zLabel = text;
     emit changed();
 }
 
@@ -273,5 +283,38 @@ void Axes::setTicks(int axis, const QList<double> &ticks)
 void Axes::setTickLabels(int axis, const QStringList &labels)
 {
     (axis == 0 ? m_xTickLabels : m_yTickLabels) = labels;
+    emit changed();
+}
+
+bool Axes::threeD() const
+{
+    for (const Series &series : m_series) {
+        if (!series.zs.isEmpty() || series.kind == Kind::Surface || series.kind == Kind::Mesh)
+            return true;
+    }
+    return false;
+}
+
+void Axes::setViewAngles(double azimuth, double elevation)
+{
+    m_azimuth = azimuth;
+    m_elevation = elevation;
+    emit changed();
+}
+
+void Axes::setZLimits(const QList<double> &limits)
+{
+    m_zLimits = limits;
+    emit changed();
+}
+
+void Axes::setShading(const QString &mode)
+{
+    for (Series &series : m_series) {
+        if (series.kind != Kind::Surface)
+            continue;
+        series.faceColor = mode == u"interp" ? u"interp"_s : u"flat"_s;
+        series.edgeColor = mode == u"faceted" ? QString() : u"none"_s;
+    }
     emit changed();
 }

@@ -21,7 +21,7 @@ ColumnLayout {
     // without one take theirs from the colormap.
     readonly property var entries: axes ? axes.entries.map((entry, i) => Object.assign({}, entry, {
         color: entry.color !== "" ? entry.color
-             : ["contour", "contourf", "image"].includes(entry.kind) ? "transparent"
+             : ["contour", "contourf", "image", "surface", "mesh"].includes(entry.kind) ? "transparent"
              : String(Theme.curveColor(i)),
         error: axesGraph.errors[i] ?? "",
     })) : []
@@ -91,9 +91,9 @@ ColumnLayout {
         Layout.fillHeight: true
         spacing: 2
 
-        // The y label, read upwards.
+        // The y label, read upwards; 3D axes draw theirs along the axes.
         Item {
-            visible: (view.axes?.yLabel ?? "") !== ""
+            visible: (view.axes?.yLabel ?? "") !== "" && !(view.axes?.threeD ?? false)
             Layout.fillHeight: true
             implicitWidth: yLabel.implicitHeight + 4
             Label {
@@ -140,7 +140,7 @@ ColumnLayout {
     Label {
         objectName: "figureXLabel"
         Layout.fillWidth: true
-        visible: text !== ""
+        visible: text !== "" && !(view.axes?.threeD ?? false)
         text: view.axes?.xLabel ?? ""
         color: Theme.graphAxis
         horizontalAlignment: Text.AlignHCenter

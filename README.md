@@ -271,15 +271,25 @@ legend("sin", "cos", "x / 4"); grid("on")
 - `xticks`, `yticks`, `xticklabels` and `yticklabels` set the ticks and
   their labels, `"auto"` for the view's own; `axis("ij")` turns y
   downwards and `axis("xy")` back.
+- `plot3(x, y, z, spec, …)` and `scatter3(x, y, z, sz, c, …)` draw
+  lines and markers in three dimensions; `surf(Z)`, `surf(X, Y, Z, C)`
+  and `mesh` draw a surface over a grid, colored by height or by `C`,
+  and `fsurf((x, y) => …)` and `fmesh` sample a function. `"FaceColor"`
+  and `"EdgeColor"` take a color, `"flat"`, `"interp"` or `"none"`, and
+  `shading("flat")`, `"faceted"` or `"interp"` changes every surface.
+  3D axes are a box seen from MATLAB's angles, which `view(az, el)`,
+  `view(2)` and `view(3)` set and dragging turns; `zlabel`, `zlim`
+  and `axis([xmin, xmax, ymin, ymax, zmin, zmax])` work as in MATLAB.
 - `linspace(a, b, n)` and `logspace(a, b, n)` make the arrays to plot,
   100 and 50 values unless `n` is given; `[X, Y] = meshgrid(x, y)`
   grids and `peaks(n)` MATLAB's sample surface.
 
 Without limits the view fits the data, out to the next tick, as MATLAB's
-does. Dragging and the wheel move it, and Standard view or a double
-click brings it back. The chart button copies the curves of expressions to the
-Graph tab; data stays with the script. `calc.plot("sin(x)", "red")` adds
-a curve whatever `hold` says and keeps the standard view, and
+does. Dragging and the wheel move it, or for 3D axes turn and zoom
+them, and Standard view or a double click brings it back. The chart
+button copies the curves of expressions to the Graph tab; data stays
+with the script. `calc.plot("sin(x)", "red")` adds a curve whatever
+`hold` says and keeps the standard view, and
 `calc.clearPlots()` clears the figure. A color that would vanish against
 the graph, such as `k` on the dark theme, is drawn in the axis color. An
 error in a plotting call names the script's line, and the figure stays
@@ -325,7 +335,7 @@ with the release's version, and fills the stable channel.
   with its `Axes`, `Colormap`s and `Contours`, and `ScriptLibrary`
   (the script files). QML module `Reckon.Core`.
 - `src/ui` — `GraphView`, the item that samples and paints the curves
-  and the series of a figure's axes; `PlotStyle`, the line styles,
+  and the series of a figure's axes, in 3D in `GraphView3D.cpp`; `PlotStyle`, the line styles,
   markers and ticks it shares with the legend's `SeriesSwatch` and the
   `ColorBar`; `ExpressionHighlighter` for
   the expression line; `Clipboard`, `Fonts`.
@@ -344,7 +354,6 @@ with the release's version, and fills the stable channel.
 
 - Arbitrary precision and complex numbers, as SpeedCrunch has them.
 - Unit conversions (`3 feet in meters`).
-- 3D plots as MATLAB has them: `plot3`, `surf` and `mesh`.
 - Vectors in the expression language, `0:0.1:10` and `.*`, as MATLAB
   has them.
 - A table of values next to the graph.

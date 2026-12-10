@@ -5,13 +5,14 @@
 #include <QtQml/qqmlregistration.h>
 
 // A series' look in the legend: a stretch of its line with its marker,
-// for bars and areas a patch of their face, and for contours and images
-// the colormap they take their colors from.
+// for bars and areas a patch of their face, and for contours, images
+// and surfaces the colormap they take their colors from.
 class SeriesSwatch : public QQuickPaintedItem
 {
     Q_OBJECT
     QML_ELEMENT
-    // line, stairs, stem, bar, area, scatter, contour, contourf or image
+    // line, stairs, stem, bar, area, scatter, contour, contourf, image,
+    // surface or mesh
     Q_PROPERTY(QString kind MEMBER m_kind NOTIFY changed)
     Q_PROPERTY(QColor color MEMBER m_color NOTIFY changed)
     Q_PROPERTY(QString lineStyle MEMBER m_lineStyle NOTIFY changed)

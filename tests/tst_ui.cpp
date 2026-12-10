@@ -401,6 +401,33 @@ private slots:
         QTRY_VERIFY(axesItem(u"colorBar"_s) && axesItem(u"colorBar"_s)->isVisible());
         screenshot(window, u"heatmap"_s);
 
+        // 3D: a box seen from MATLAB's angles, which dragging turns and
+        // a double click brings back; the labels go along the axes.
+        QVERIFY(calc->script()->run(u"surf(peaks(25)); xlabel('x'); zlabel('height'); colorbar()"_s));
+        QTRY_VERIFY(fetchGraph() && scriptGraph->property("threeD").toBool());
+        QCOMPARE(scriptGraph->property("azimuth").toDouble(), -37.5);
+        QCOMPARE(scriptGraph->property("elevation").toDouble(), 30.0);
+        QTRY_VERIFY(scriptGraph->property("zMin").toDouble() <= -6.5
+                    && scriptGraph->property("zMax").toDouble() >= 8);
+        QCOMPARE(scriptGraph->property("xMin").toDouble(), 0.0);
+        QVERIFY(!axesItem(u"figureXLabel"_s)->isVisible());
+        QTRY_VERIFY(axesItem(u"colorBar"_s)->isVisible());
+        screenshot(window, u"surface"_s);
+        const QPoint start = scriptGraph->mapToScene({scriptGraph->width() / 2, scriptGraph->height() / 2}).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, start);
+        QTest::mouseMove(window, start + QPoint(50, 20));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, start + QPoint(50, 20));
+        QTRY_COMPARE(scriptGraph->property("azimuth").toDouble(), -57.5);
+        QCOMPARE(scriptGraph->property("elevation").toDouble(), 38.0);
+        QVERIFY(QMetaObject::invokeMethod(scriptGraph, "resetView"));
+        QCOMPARE(scriptGraph->property("azimuth").toDouble(), -37.5);
+        QVERIFY(calc->script()->run(u"const t = linspace(0, 6 * Math.PI, 200); "
+                                    "plot3(t.map(Math.sin), t.map(Math.cos), t, 'r'); view(2)"_s));
+        QTRY_VERIFY(fetchGraph() && scriptGraph->property("threeD").toBool());
+        QCOMPARE(scriptGraph->property("elevation").toDouble(), 90.0);
+        QVERIFY(calc->script()->run(u"plot([1, 2])"_s));
+        QTRY_VERIFY(fetchGraph() && !scriptGraph->property("threeD").toBool());
+
         // A run that plots nothing has no graph.
         QVERIFY(calc->script()->run(u"print('just text')"_s));
         QTRY_COMPARE(scriptPane->property("graph").value<QQuickItem *>(), nullptr);

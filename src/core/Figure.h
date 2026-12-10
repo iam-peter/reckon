@@ -58,6 +58,16 @@ public:
     Q_INVOKABLE QString area(const QVariantList &args);
     // subplot(rows, columns, index or indices)
     Q_INVOKABLE QString subplot(const QVariantList &args);
+    // plot3(x, y, z, spec, ...) and scatter3(x, y, z, sz, c, ...): lines
+    // and markers in three dimensions.
+    Q_INVOKABLE QString plot3(const QVariantList &args);
+    Q_INVOKABLE QString scatter3(const QVariantList &args);
+    // surf(Z), surf(X, Y, Z, C, ...) and mesh: a surface over a grid.
+    Q_INVOKABLE QString surface(const QVariantList &args, bool mesh = false);
+    // view(az, el), view(2), view(3); viewAngles() the view's.
+    Q_INVOKABLE QString setView(const QVariantList &args);
+    Q_INVOKABLE QVariantList viewAngles();
+    Q_INVOKABLE QString setShading(const QString &mode);
     // imagesc(C), imagesc(x, y, C, clims): the values as an image, with
     // the colormap spanning them.
     Q_INVOKABLE QString imagesc(const QVariantList &args);
@@ -94,6 +104,9 @@ signals:
     void changed();
 
 private:
+    // scatter, and scatter3 with the markers' z.
+    QString scatterWith(const QVariantList &args, const QList<double> *zs);
+
     QList<Axes *> m_axes;
     Axes *m_current = nullptr;
     QString m_title;

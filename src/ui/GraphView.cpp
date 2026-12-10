@@ -242,9 +242,17 @@ void GraphView::syncAxes()
     const bool xLog = m_axes && m_axes->xLog() && !m_axes->polar();
     const bool yLog = m_axes && m_axes->yLog() && !m_axes->polar();
     const bool polar = m_axes && m_axes->polar();
-    const bool yReverse = m_axes && m_axes->yReverse() && !polar;
-    const bool scalesChanged = xLog != m_xLog || yLog != m_yLog || polar != m_polar || yReverse != m_yReverse;
+    const bool threeD = m_axes && m_axes->threeD() && !polar;
+    const bool yReverse = m_axes && m_axes->yReverse() && !polar && !threeD;
+    const bool scalesChanged = xLog != m_xLog || yLog != m_yLog || polar != m_polar || yReverse != m_yReverse
+                               || threeD != m_threeD;
     m_yReverse = yReverse;
+    m_threeD = threeD;
+    if (m_axes) {
+        m_azimuth = m_axes->azimuth();
+        m_elevation = m_axes->elevation();
+    }
+    m_zoom3D = 1;
     m_xLog = xLog;
     m_yLog = yLog;
     m_polar = polar;
@@ -347,6 +355,14 @@ void GraphView::compile()
                     }
                 }
             }
+            curve.zs = one.zs;
+            curve.columns = one.columns;
+            curve.faceMode = one.faceColor;
+            curve.edgeMode = one.edgeColor;
+            if (one.kind == Axes::Kind::Surface || one.kind == Axes::Kind::Mesh) {
+                for (double v : one.colorValues)
+                    curve.vertexColors.append(colorOfValue(v));
+            }
             curve.lines = one.lines;
             curve.fills = one.fills;
             curve.showText = one.showText;
@@ -398,6 +414,12 @@ bool GraphView::applyRange(qreal xMin, qreal xMax, qreal yMin, qreal yMax)
 void GraphView::resetView()
 {
     m_userView = false;
+    if (m_threeD && m_axes) {
+        m_azimuth = m_axes->azimuth();
+        m_elevation = m_axes->elevation();
+        m_zoom3D = 1;
+        emit rangeChanged();
+    }
     if (fitting()) {
         fit();
         return;
@@ -452,6 +474,10 @@ void GraphView::fit()
 {
     if (m_polar) {
         fitPolar();
+        return;
+    }
+    if (m_threeD) {
+        fit3D();
         return;
     }
     QList<double> limits = m_axes ? m_axes->limits() : QList<double>(4, None);
@@ -590,6 +616,13 @@ void GraphView::zoomOut()
 
 void GraphView::zoomAt(qreal factor, QPointF center)
 {
+    // 3D axes grow and shrink about their middle.
+    if (m_threeD) {
+        m_zoom3D = std::clamp(m_zoom3D / factor, 0.2, 20.0);
+        m_userView = true;
+        update();
+        return;
+    }
     // Polar axes keep their middle in the middle.
     if (m_polar)
         center = QPointF(toPixelX(0), toPixelY(0));
@@ -681,6 +714,12 @@ void GraphView::paint(QPainter *painter)
     if (width() < 2 || height() < 2)
         return;
     painter->setFont(m_font);
+    if (m_threeD) {
+        paint3D(painter);
+        if (m_hovering)
+            paintHover3D(painter);
+        return;
+    }
     // Bars and areas would hide the labels under them.
     const bool patches = std::any_of(m_compiled.cbegin(), m_compiled.cend(), [](const Curve &curve) {
         return curve.visible
@@ -1300,18 +1339,29 @@ void GraphView::paintHover(QPainter *painter)
 
 void GraphView::mousePressEvent(QMouseEvent *event)
 {
-    m_dragging = !m_polar;
+    // Dragging turns 3D axes, as MATLAB's rotate3d does.
+    m_rotating = m_threeD;
+    m_dragAzimuth = m_azimuth;
+    m_dragElevation = m_elevation;
+    m_dragging = !m_polar && !m_threeD;
     m_dragStart = event->position();
     m_dragTx = tx(m_xMin);
     m_dragTy = ty(m_yMin);
     event->accept();
 }
 
-
-
-
 void GraphView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_rotating) {
+        const QPointF delta = event->position() - m_dragStart;
+        // What is in front follows the pointer.
+        m_azimuth = m_dragAzimuth - delta.x() * 0.4;
+        m_elevation = std::clamp(m_dragElevation + delta.y() * 0.4, -90.0, 90.0);
+        m_userView = true;
+        emit rangeChanged();
+        update();
+        return;
+    }
     if (!m_dragging)
         return;
     const QPointF delta = event->position() - m_dragStart;
@@ -1329,6 +1379,7 @@ void GraphView::mouseMoveEvent(QMouseEvent *event)
 void GraphView::mouseReleaseEvent(QMouseEvent *event)
 {
     m_dragging = false;
+    m_rotating = false;
     event->accept();
 }
 

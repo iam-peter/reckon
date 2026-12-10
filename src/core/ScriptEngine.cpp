@@ -106,6 +106,35 @@ const QString Plotting = uR"js((function (g, f) {
         const v = g.linspace(-3, 3, n)
         return v.map(y => v.map(x => peak(x, y)))
     }
+    g.plot3 = (...a) => check(f.plot3(data(a)))
+    g.scatter3 = (...a) => check(f.scatter3(data(a)))
+    g.surf = (...a) => check(f.surface(data(a), false))
+    g.mesh = (...a) => check(f.surface(data(a), true))
+    // fsurf and fmesh sample a function of x and y on a 35 by 35 grid.
+    const sampled = (name, mesh) => (fn, ...a) => {
+        if (typeof fn !== "function")
+            throw new Error(name + " needs a function of x and y, such as " + name + "((x, y) => x * x - y * y)")
+        let r = [-5, 5, -5, 5]
+        if (Array.isArray(a[0]) || ArrayBuffer.isView(a[0])) {
+            const v = Array.from(a.shift())
+            r = v.length === 2 ? [v[0], v[1], v[0], v[1]] : v
+            if (r.length !== 4 || !(r[0] < r[1]) || !(r[2] < r[3]))
+                throw new Error(name + "'s interval is [xmin, xmax, ymin, ymax] or [min, max]")
+        }
+        const x = g.linspace(r[0], r[1], 35)
+        const y = g.linspace(r[2], r[3], 35)
+        const z = y.map(yv => x.map(xv => {
+            const v = fn(xv, yv)
+            return typeof v === "number" ? v : NaN
+        }))
+        check(f.surface(data([x, y, z, ...a]), mesh))
+    }
+    g.fsurf = sampled("fsurf", false)
+    g.fmesh = sampled("fmesh", true)
+    g.view = (...a) => a.length === 0 ? f.viewAngles() : check(f.setView(data(a)))
+    g.zlabel = t => check(f.setText("zlabel", text(t)))
+    g.zlim = v => check(f.setLimits(3, data([v])[0]))
+    g.shading = mode => check(f.setShading(String(mode)))
     g.legend = (...a) => check(f.setLegend([].concat(...a)))
     g.grid = (...a) => check(f.setGrid(a))
     g.hold = (...a) => check(f.setHold(a))

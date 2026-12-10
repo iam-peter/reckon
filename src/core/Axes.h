@@ -12,10 +12,12 @@
 
 // One plot area of a figure, as MATLAB's axes: its series, each a curve
 // of an expression in x or data drawn as lines, steps, stems, bars,
-// areas, scattered markers, contours or an image, and what is around
-// them: title, labels, legend, grid, ticks, log scales, limits, which
-// way y runs, the values the colormap spans and its colorbar, whether
-// it is polar, and whether the next plot replaces or adds (hold).
+// areas, scattered markers, contours, an image, or in three dimensions
+// lines, markers and surfaces, and what is around them: title, labels,
+// legend, grid, ticks, log scales, limits, which way y runs, the values
+// the colormap spans and its colorbar, whether it is polar or 3D and
+// from where a 3D one is seen, and whether the next plot replaces or
+// adds (hold).
 // Figure's commands change it.
 class Axes : public QObject
 {
@@ -31,6 +33,7 @@ class Axes : public QObject
     Q_PROPERTY(QString title READ title NOTIFY changed)
     Q_PROPERTY(QString xLabel READ xLabel NOTIFY changed)
     Q_PROPERTY(QString yLabel READ yLabel NOTIFY changed)
+    Q_PROPERTY(QString zLabel READ zLabel NOTIFY changed)
     Q_PROPERTY(bool legend READ legend NOTIFY changed)
     // 1 on, 0 off, -1 when the script left it to the application.
     Q_PROPERTY(int grid READ grid NOTIFY changed)
@@ -44,6 +47,12 @@ class Axes : public QObject
     Q_PROPERTY(bool polar READ polar NOTIFY changed)
     // y downwards, as axis("ij") and images have it.
     Q_PROPERTY(bool yReverse READ yReverse NOTIFY changed)
+    // Whether a series is in three dimensions, and the view of them:
+    // degrees around z from -y, and up from the x-y plane, as MATLAB's
+    // view() has them.
+    Q_PROPERTY(bool threeD READ threeD NOTIFY changed)
+    Q_PROPERTY(double azimuth READ azimuth NOTIFY changed)
+    Q_PROPERTY(double elevation READ elevation NOTIFY changed)
     // The outer radius of polar axes; NaN to fit the data.
     Q_PROPERTY(double rLimit READ rLimit NOTIFY changed)
     // Whether the view fits the data, rather than the standard view of
@@ -61,8 +70,11 @@ class Axes : public QObject
 
 public:
     static constexpr double Auto = std::numeric_limits<double>::quiet_NaN();
+    // MATLAB's view of 3D plots.
+    static constexpr double DefaultAzimuth = -37.5;
+    static constexpr double DefaultElevation = 30;
 
-    enum class Kind { Line, Stairs, Stem, Bar, Area, Scatter, Contour, ContourFill, Image };
+    enum class Kind { Line, Stairs, Stem, Bar, Area, Scatter, Contour, ContourFill, Image, Surface, Mesh };
 
     // A contour's lines at one level, or the patches between two.
     struct Shapes
@@ -113,6 +125,14 @@ public:
         qsizetype columns = 0;
         QRectF extent;
         bool cellText = false;
+        // Lines and markers in 3D: z for each point. A surface: the points
+        // of its grid row by row, `columns` across, their z, and the
+        // values for their colors in colorValues; faceColor is "flat"
+        // for a color per patch, "interp" for one blended from its
+        // corners, "none", "background", or a color, and edgeColor
+        // "flat" for colors from the colormap.
+        QList<double> zs;
+        QString faceColor;
         // Contours: lines at each level, and for filled ones the patches
         // from each level to the next, colored by the lower; the levels
         // labelled along the lines with ShowText.
@@ -133,6 +153,7 @@ public:
     QString title() const { return m_title; }
     QString xLabel() const { return m_xLabel; }
     QString yLabel() const { return m_yLabel; }
+    QString zLabel() const { return m_zLabel; }
     bool legend() const { return m_legend; }
     int grid() const { return m_grid; }
     bool hold() const { return m_hold; }
@@ -144,6 +165,11 @@ public:
     bool tight() const { return m_tight; }
     bool polar() const { return m_polar; }
     bool yReverse() const { return m_yReverse; }
+    bool threeD() const;
+    double azimuth() const { return m_azimuth; }
+    double elevation() const { return m_elevation; }
+    // zmin, zmax; NaN where the view fits the data.
+    const QList<double> &zLimits() const { return m_zLimits; }
     double rLimit() const { return m_rLimit; }
     bool fitted() const;
     QRectF cell() const { return m_cell; }
@@ -177,6 +203,11 @@ public:
     void setRLimit(double limit);
     void setColormap(const QString &name);
     void setYReverse(bool reverse);
+    void setViewAngles(double azimuth, double elevation);
+    void setZLimits(const QList<double> &limits);
+    // shading("faceted"), "flat" or "interp": how the surfaces' patches
+    // are colored and whether their edges show; meshes keep theirs.
+    void setShading(const QString &mode);
     void setColorLimits(const QList<double> &limits);
     void setColorbar(bool shown);
     void setTicks(int axis, const QList<double> &ticks);
@@ -205,6 +236,10 @@ private:
     double m_rLimit = Auto;
     QString m_colormap = QStringLiteral("viridis");
     bool m_yReverse = false;
+    QString m_zLabel;
+    double m_azimuth = DefaultAzimuth;
+    double m_elevation = DefaultElevation;
+    QList<double> m_zLimits{Auto, Auto};
     QList<double> m_colorLimits{Auto, Auto};
     bool m_colorbar = false;
     QList<double> m_xTicks;
