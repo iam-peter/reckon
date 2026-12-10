@@ -48,6 +48,7 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
         return;
     const QList<Token> tokens = tokenize(text, true);
     QList<int> openParens;
+    QList<int> openBrackets;
     for (const Token &token : tokens) {
         QTextCharFormat format;
         switch (token.type) {
@@ -66,6 +67,7 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
         case Token::Assign:
         case Token::Comma:
         case Token::Semicolon:
+        case Token::Colon:
             format.setForeground(m_operatorColor);
             break;
         case Token::LeftParen:
@@ -79,6 +81,17 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
             }
             openParens.removeLast();
             continue;
+        case Token::LeftBracket:
+            openBrackets.append(token.position);
+            continue;
+        case Token::RightBracket:
+            if (openBrackets.isEmpty()) {
+                format.setForeground(m_errorColor);
+                format.setFontWeight(QFont::Bold);
+                break;
+            }
+            openBrackets.removeLast();
+            continue;
         case Token::Unknown:
             format.setForeground(m_errorColor);
             format.setFontUnderline(true);
@@ -91,6 +104,6 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
     QTextCharFormat unmatched;
     unmatched.setForeground(m_errorColor);
     unmatched.setFontWeight(QFont::Bold);
-    for (int position : openParens)
+    for (int position : openParens + openBrackets)
         setFormat(position, 1, unmatched);
 }

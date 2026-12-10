@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Number.h"
+#include "Value.h"
 
 #include <QList>
 #include <QString>
@@ -16,7 +16,7 @@ class Environment;
 struct Expr
 {
     virtual ~Expr() = default;
-    virtual Number evaluate(Environment &env) const = 0;
+    virtual Value evaluate(Environment &env) const = 0;
 
     int position = 0;
 };

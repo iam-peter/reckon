@@ -54,20 +54,21 @@ private:
 class ScriptApi : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(double ans READ ans)
+    // Numbers, or vectors as arrays.
+    Q_PROPERTY(QJSValue ans READ ans)
 
 public:
     ScriptApi(Calculator *calculator, ScriptEngine *engine, QJSEngine *js);
 
-    double ans() const;
+    QJSValue ans() const;
 
     // Evaluates an expression as the calculator would, without touching
     // the history; a calculator error becomes a JavaScript error.
-    Q_INVOKABLE double eval(const QString &expression);
+    Q_INVOKABLE QJSValue eval(const QString &expression);
     // Like eval, but into the history, as if typed.
     Q_INVOKABLE bool run(const QString &expression);
-    Q_INVOKABLE double get(const QString &name);
-    Q_INVOKABLE void set(const QString &name, double value);
+    Q_INVOKABLE QJSValue get(const QString &name);
+    Q_INVOKABLE void set(const QString &name, const QJSValue &value);
     Q_INVOKABLE bool has(const QString &name);
     // Makes `name(...)` in expressions call the JavaScript function, with
     // as many arguments as it declares; a function declaring none, such
@@ -75,7 +76,7 @@ public:
     // that, -1 for any number.
     Q_INVOKABLE void define(const QString &name, const QJSValue &function, int arity = -2);
     Q_INVOKABLE void undefine(const QString &name);
-    Q_INVOKABLE QString format(double value);
+    Q_INVOKABLE QString format(const QJSValue &value);
     Q_INVOKABLE QVariantList history();
     Q_INVOKABLE void plot(const QString &expression, const QString &color = {});
     Q_INVOKABLE void clearPlots();

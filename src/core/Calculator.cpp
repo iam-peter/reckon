@@ -63,7 +63,7 @@ void Calculator::setResultFormat(ResultFormat format)
         return;
     m_format.mode = NumberFormat::Mode(format);
     emit formatChanged();
-    m_history->reformat([this](Number value) { return formatValue(value); });
+    m_history->reformat([this](const Value &value) { return formatValue(value); });
     refreshVariables();
 }
 
@@ -74,7 +74,7 @@ void Calculator::setPrecision(int precision)
         return;
     m_format.precision = precision;
     emit formatChanged();
-    m_history->reformat([this](Number value) { return formatValue(value); });
+    m_history->reformat([this](const Value &value) { return formatValue(value); });
     refreshVariables();
 }
 
@@ -84,7 +84,7 @@ void Calculator::setGroupDigits(bool group)
         return;
     m_format.groupDigits = group;
     emit formatChanged();
-    m_history->reformat([this](Number value) { return formatValue(value); });
+    m_history->reformat([this](const Value &value) { return formatValue(value); });
     refreshVariables();
 }
 
@@ -204,13 +204,18 @@ QString Calculator::preview(const QString &expression) const
         // On a copy, so assignments inside the expression change nothing
         // yet; the ones at the start would bind, which needs no assigning.
         Environment scratch = m_env;
-        const Number value = statement.value->evaluate(scratch);
-        if (!std::isfinite(value))
+        const Value value = statement.value->evaluate(scratch);
+        if (!value.isVector() && !std::isfinite(value.at(0)))
             return {};
         return formatValue(value);
     } catch (const CalcError &) {
         return {};
     }
+}
+
+QString Calculator::formatValue(const Value &value) const
+{
+    return formatResult(value, m_format, ShownElements);
 }
 
 QString Calculator::formatValue(double value) const
@@ -291,12 +296,17 @@ void Calculator::unbindFunction(const QString &name)
 }
 
 // A value written into an expression: exact, as short as that allows.
-QString Calculator::numberText(Number value)
+QString Calculator::numberText(const Value &value)
 {
-    return QString::number(value, 'g', QLocale::FloatingPointShortest);
+    if (!value.isVector())
+        return QString::number(value.at(0), 'g', QLocale::FloatingPointShortest);
+    QStringList parts;
+    for (qsizetype i = 0; i < value.size(); ++i)
+        parts.append(QString::number(value.at(i), 'g', QLocale::FloatingPointShortest));
+    return u'[' + parts.join(u", "_s) + u']';
 }
 
-std::optional<Number> Calculator::currentValue(const QString &name) const
+std::optional<Value> Calculator::currentValue(const QString &name) const
 {
     const int owner = m_sheet.ownerIndex(name);
     if (owner >= 0) {
@@ -317,7 +327,7 @@ std::optional<Number> Calculator::currentValue(const QString &name) const
 // leaves the references to report it.
 void Calculator::forgetVariable(const QString &name)
 {
-    const std::optional<Number> value = currentValue(name);
+    const std::optional<Value> value = currentValue(name);
     if (m_sheet.ownerIndex(name) >= 0 && !m_sheet.isFunction(name))
         unbindVariable(name);
     m_env.removeVariable(name);
@@ -430,10 +440,10 @@ QString Calculator::checkVariable(const QString &text, const QString &current) c
     }
     try {
         Environment scratch = m_env;
-        const Number value = parseExpression(expression, functionPredicate())->evaluate(scratch);
-        if (std::isnan(value))
+        const Value value = parseExpression(expression, functionPredicate())->evaluate(scratch);
+        if (!value.isVector() && std::isnan(value.at(0)))
             return u"Not a number"_s;
-        if (std::isinf(value))
+        if (!value.isVector() && std::isinf(value.at(0)))
             return u"Result is too large"_s;
     } catch (const CalcError &error) {
         return error.message;
@@ -488,7 +498,7 @@ void Calculator::renameVariable(const QString &from, const QString &to)
             m_sheet.edit(i, renamed);
     }
     if (m_env.variables().contains(from)) {
-        const Number value = m_env.variables().value(from);
+        const Value value = m_env.variables().value(from);
         m_env.removeVariable(from);
         m_env.setVariable(to, value);
     }
@@ -580,16 +590,16 @@ QString Calculator::setVariable(const QString &name, const QString &text)
 
     // What the expression gives now, on a copy: an error changes nothing,
     // not even for a moment.
-    Number value = 0;
+    Value value;
     try {
         Environment scratch = m_env;
         value = parseExpression(expression, functionPredicate())->evaluate(scratch);
     } catch (const CalcError &error) {
         return error.message;
     }
-    if (std::isnan(value))
+    if (!value.isVector() && std::isnan(value.at(0)))
         return u"Not a number"_s;
-    if (std::isinf(value))
+    if (!value.isVector() && std::isinf(value.at(0)))
         return u"Result is too large"_s;
 
     const int owner = m_sheet.ownerIndex(name);
@@ -635,7 +645,7 @@ void Calculator::clearHistory()
 {
     if (m_sheet.isEvaluating())
         return;
-    const Number answer = m_env.variable(u"ans"_s);
+    const Value answer = m_env.variable(u"ans"_s);
     for (const QString &name : m_sheet.variableNames()) {
         const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
         if (entry.error.isEmpty())
@@ -778,13 +788,28 @@ void Calculator::newSession()
 // is evaluated again on loading; "variables" and "functions" hold only
 // the ones no entry defines, which scripts set or a cleared history left.
 // Results are saved for other programs to read.
+namespace {
+
+// A vector as an array of its numbers.
+QJsonValue toJson(const Value &value)
+{
+    if (!value.isVector())
+        return value.at(0);
+    QJsonArray array;
+    for (qsizetype i = 0; i < value.size(); ++i)
+        array.append(value.at(i));
+    return array;
+}
+
+} // namespace
+
 QString Calculator::sessionJson() const
 {
     QJsonObject variables;
     const auto &vars = m_env.variables();
     for (auto it = vars.cbegin(); it != vars.cend(); ++it) {
         if (it.key() == u"ans"_s || !m_sheet.owns(it.key()))
-            variables.insert(it.key(), it.value());
+            variables.insert(it.key(), toJson(it.value()));
     }
 
     QJsonArray functions;
@@ -808,7 +833,7 @@ QString Calculator::sessionJson() const
         } else if (entry.definition) {
             object.insert(u"definition"_s, entry.result);
         } else {
-            object.insert(u"value"_s, entry.value);
+            object.insert(u"value"_s, toJson(entry.value));
         }
         history.append(object);
     }
@@ -837,8 +862,16 @@ bool Calculator::loadSessionJson(const QString &json)
     m_env.setVariable(u"ans"_s, 0);
     m_env.clearFunctions();
     const QJsonObject variables = session.value(u"variables"_s).toObject();
-    for (auto it = variables.begin(); it != variables.end(); ++it)
-        m_env.setVariable(it.key(), it.value().toDouble());
+    for (auto it = variables.begin(); it != variables.end(); ++it) {
+        if (it.value().isArray()) {
+            QList<Number> elements;
+            for (const QJsonValue &element : it.value().toArray())
+                elements.append(element.toDouble());
+            m_env.setVariable(it.key(), Value::vector(elements));
+        } else {
+            m_env.setVariable(it.key(), it.value().toDouble());
+        }
+    }
 
     const QJsonArray functions = session.value(u"functions"_s).toArray();
     for (const QJsonValue &value : functions) {

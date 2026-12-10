@@ -22,7 +22,7 @@ QString resultKey(const Worksheet::Entry &entry)
         return u'!' + entry.error;
     if (!entry.definition.isEmpty())
         return entry.definition;
-    return QString::number(entry.value, 'g', 17);
+    return entry.value.source();
 }
 
 } // namespace
@@ -255,7 +255,7 @@ void Worksheet::evaluate(int index)
     m_stack.append(index);
     // A call that asked for this entry's value keeps its parameters to
     // itself.
-    QList<QHash<QString, Number>> frames = m_env->takeFrames();
+    QList<QHash<QString, Value>> frames = m_env->takeFrames();
     try {
         const Statement statement = parseStatement(entry.source, m_env->callPredicate());
         if (statement.isDefinition()) {
@@ -270,10 +270,12 @@ void Worksheet::evaluate(int index)
             entry.value = 0;
         } else {
             checkTargets(statement, index);
-            const Number value = statement.value->evaluate(*m_env);
-            if (std::isnan(value))
+            const Value value = statement.value->evaluate(*m_env);
+            // A vector may have NaN and Inf among its elements, as 1 ./ x
+            // has at 0.
+            if (!value.isVector() && std::isnan(value.at(0)))
                 throw CalcError{u"Not a number"_s};
-            if (std::isinf(value))
+            if (!value.isVector() && std::isinf(value.at(0)))
                 throw CalcError{u"Result is too large"_s};
             entry.value = value;
             entry.definition.clear();
@@ -323,7 +325,7 @@ void Worksheet::ensureEvaluated(int index, int position)
 // `ans`: the nearest result above the entry asking, skipping function
 // definitions and errors, or above the end of the history when no entry
 // asks. Variable assignments are results.
-Number Worksheet::answer(int position)
+Value Worksheet::answer(int position)
 {
     const int start = m_stack.isEmpty() ? size() - 1 : m_stack.last() - 1;
     for (int k = start; k >= 0; --k) {
@@ -334,7 +336,7 @@ Number Worksheet::answer(int position)
         if (m_entries[k].error.isEmpty())
             return m_entries[k].value;
     }
-    return m_env->variables().value(u"ans"_s, 0);
+    return m_env->variables().value(u"ans"_s, Value(0));
 }
 
 void Worksheet::note(const QString &name)
@@ -364,7 +366,7 @@ bool Worksheet::isFunction(const QString &name) const
     return index >= 0 && m_entries[index].definesFunction;
 }
 
-Number Worksheet::variable(const QString &name, int position)
+Value Worksheet::variable(const QString &name, int position)
 {
     if (name == u"ans"_s)
         return answer(position);

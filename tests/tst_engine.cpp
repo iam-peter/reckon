@@ -15,15 +15,23 @@ class TestEngine : public QObject
 
     Environment env;
 
-    Number eval(const QString &text)
+    Number eval(const QString &text) { return value(text).number(); }
+
+    Value value(const QString &text) { return parseStatement(text, env.callPredicate()).expr->evaluate(env); }
+
+    // The elements of a vector the text gives.
+    QList<Number> vec(const QString &text)
     {
-        return parseStatement(text, env.callPredicate()).expr->evaluate(env);
+        const Value result = value(text);
+        if (!result.isVector())
+            qWarning() << text << "is not a vector";
+        return result.elements();
     }
 
     QString errorOf(const QString &text, int *position = nullptr)
     {
         try {
-            eval(text);
+            value(text);
         } catch (const CalcError &error) {
             if (position)
                 *position = error.position;
@@ -81,10 +89,10 @@ private slots:
         QCOMPARE(statement.targets[1].name, u"b"_s);
         QCOMPARE(statement.targets[1].position, 4);
         Environment env;
-        QCOMPARE(statement.value->evaluate(env), 3.0);
+        QCOMPARE(statement.value->evaluate(env).number(), 3.0);
         QVERIFY(!env.hasVariable(u"a"_s));
-        QCOMPARE(statement.expr->evaluate(env), 3.0);
-        QCOMPARE(env.variable(u"a"_s), 3.0);
+        QCOMPARE(statement.expr->evaluate(env).number(), 3.0);
+        QCOMPARE(env.variable(u"a"_s).number(), 3.0);
     }
 
     void lenientLexingMarksUnknownCharacters()
@@ -161,10 +169,10 @@ private slots:
     void variablesAndAssignment()
     {
         QCOMPARE(eval(u"x = 5"_s), 5.0);
-        QCOMPARE(env.variable(u"x"_s), 5.0);
+        QCOMPARE(env.variable(u"x"_s).number(), 5.0);
         QCOMPARE(eval(u"a = b = 2"_s), 2.0);
-        QCOMPARE(env.variable(u"a"_s), 2.0);
-        QCOMPARE(env.variable(u"b"_s), 2.0);
+        QCOMPARE(env.variable(u"a"_s).number(), 2.0);
+        QCOMPARE(env.variable(u"b"_s).number(), 2.0);
         QCOMPARE(eval(u"x * 2 + a"_s), 12.0);
         QCOMPARE(eval(u"(y = 3) + y"_s), 6.0);
         QCOMPARE(errorOf(u"pi = 3"_s), u"pi is a constant"_s);
@@ -246,12 +254,95 @@ private slots:
         QCOMPARE(errorOf(u"0 ^ -1"_s), u"Division by zero"_s);
     }
 
+    void vectors()
+    {
+        using L = QList<Number>;
+        // Ranges, as MATLAB's colon makes them.
+        QCOMPARE(vec(u"1:5"_s), (L{1, 2, 3, 4, 5}));
+        QCOMPARE(vec(u"0:0.25:1"_s), (L{0, 0.25, 0.5, 0.75, 1}));
+        QCOMPARE(vec(u"5:-2:0"_s), (L{5, 3, 1}));
+        QCOMPARE(vec(u"3:1"_s), L{});
+        QCOMPARE(vec(u"0:0.1:1"_s).size(), 11);
+        QCOMPARE(vec(u"0:0.1:1"_s).last(), 1.0);
+        QCOMPARE(vec(u"1:2+2"_s), (L{1, 2, 3, 4}));
+        // Brackets: commas or spaces between elements, vectors spliced in.
+        QCOMPARE(vec(u"[1, 2, 3]"_s), (L{1, 2, 3}));
+        QCOMPARE(vec(u"[1 2 3]"_s), (L{1, 2, 3}));
+        QCOMPARE(vec(u"[1 -2]"_s), (L{1, -2}));
+        QCOMPARE(vec(u"[1 - 2]"_s), L{-1});
+        QCOMPARE(vec(u"[1-2]"_s), L{-1});
+        QCOMPARE(vec(u"[0:2 5]"_s), (L{0, 1, 2, 5}));
+        QCOMPARE(vec(u"[[1, 2], 3]"_s), (L{1, 2, 3}));
+        QCOMPARE(vec(u"[]"_s), L{});
+        QCOMPARE(vec(u"[(1 -2) 3]"_s), (L{-1, 3}));
+        env.assign(u"a"_s, 4);
+        QCOMPARE(vec(u"[2a a]"_s), (L{8, 4}));
+        QCOMPARE(vec(u"[a (1)]"_s), (L{4, 1}));
+        QCOMPARE(vec(u"[sqrt(a) 1]"_s), (L{2, 1}));
+        // Element by element, a number going with every element.
+        QCOMPARE(vec(u"[1 2 3] + 1"_s), (L{2, 3, 4}));
+        QCOMPARE(vec(u"2 * [1 2]"_s), (L{2, 4}));
+        QCOMPARE(vec(u"[1 2] .* [3 4]"_s), (L{3, 8}));
+        QCOMPARE(vec(u"[3 8] ./ [3 4]"_s), (L{1, 2}));
+        QCOMPARE(vec(u"(1:3).^2"_s), (L{1, 4, 9}));
+        QCOMPARE(vec(u"2.^(1:3)"_s), (L{2, 4, 8}));
+        QCOMPARE(vec(u"(1:3)^2"_s), (L{1, 4, 9}));
+        QCOMPARE(vec(u"-[1 2]"_s), (L{-1, -2}));
+        QCOMPARE(vec(u"[3 4]!"_s), (L{6, 24}));
+        QCOMPARE(vec(u"(1:4) > 2"_s), (L{0, 0, 1, 1}));
+        QCOMPARE(vec(u"(1:4) mod 2"_s), (L{1, 0, 1, 0}));
+        // Division by zero in a vector is Inf, as in MATLAB.
+        QVERIFY(std::isinf(vec(u"1 ./ [0 1]"_s).first()));
+        QCOMPARE(errorOf(u"1 / 0"_s), u"Division by zero"_s);
+        // Functions: each element, or all of them as the arguments.
+        QCOMPARE(vec(u"abs([-1 2])"_s), (L{1, 2}));
+        QCOMPARE(vec(u"atan2([0 1], 1)"_s).size(), 2);
+        QVERIFY(std::isnan(vec(u"sqrt([-1 4])"_s).first()));
+        QCOMPARE(eval(u"sum(1:10)"_s), 55.0);
+        QCOMPARE(eval(u"max([3 9 2], 4)"_s), 9.0);
+        QCOMPARE(eval(u"mean([1 2 3 6])"_s), 3.0);
+        QCOMPARE(eval(u"sum([])"_s), 0.0);
+        QCOMPARE(eval(u"prod(1:5)"_s), 120.0);
+        QCOMPARE(eval(u"gcd([12 18])"_s), 6.0);
+        QCOMPARE(eval(u"length(0:0.5:2)"_s), 5.0);
+        QCOMPARE(eval(u"length(7)"_s), 1.0);
+        QCOMPARE(vec(u"linspace(0, 1, 5)"_s), (L{0, 0.25, 0.5, 0.75, 1}));
+        QCOMPARE(vec(u"linspace(0, 1)"_s).size(), 100);
+        QCOMPARE(vec(u"cumsum(1:4)"_s), (L{1, 3, 6, 10}));
+        QCOMPARE(vec(u"cumprod(1:4)"_s), (L{1, 2, 6, 24}));
+        QCOMPARE(vec(u"diff([1 4 9])"_s), (L{3, 5}));
+        QCOMPARE(vec(u"sort([3 1 2])"_s), (L{1, 2, 3}));
+        QCOMPARE(vec(u"flip(1:3)"_s), (L{3, 2, 1}));
+        QCOMPARE(eval(u"dot([1 2 3], [4 5 6])"_s), 32.0);
+        QCOMPARE(vec(u"cross([1 0 0], [0 1 0])"_s), (L{0, 0, 1}));
+        QCOMPARE(eval(u"norm([3 4])"_s), 5.0);
+        // User functions take vectors through their bodies.
+        env.defineFunction(u"sq"_s, {{u"t"_s}, parseExpression(u"t^2 + 1"_s), u"t^2 + 1"_s});
+        QCOMPARE(vec(u"sq(1:3)"_s), (L{2, 5, 10}));
+        QCOMPARE(vec(u"v = 1:3"_s), (L{1, 2, 3}));
+        QCOMPARE(vec(u"v * 2"_s), (L{2, 4, 6}));
+
+        int position = -1;
+        QCOMPARE(errorOf(u"[1 2] * [3 4]"_s, &position), u"Use .* to multiply vectors element by element"_s);
+        QCOMPARE(position, 6);
+        QCOMPARE(errorOf(u"[1 2] / [3 4]"_s), u"Use ./ to divide vectors element by element"_s);
+        QCOMPARE(errorOf(u"[1 2] ^ [3 4]"_s), u"Use .^ to raise vectors element by element"_s);
+        QCOMPARE(errorOf(u"[1 2] + [1 2 3]"_s), u"The vectors have different lengths, 2 and 3"_s);
+        QCOMPARE(errorOf(u"[1, 2; 3, 4]"_s), u"Vectors are rows: separate elements with commas or spaces"_s);
+        QCOMPARE(errorOf(u"[1, 2"_s), u"Expected ]"_s);
+        QCOMPARE(errorOf(u"[1,]"_s), u"Element expected"_s);
+        QCOMPARE(errorOf(u"1:[2 3]"_s), u"A vector where a number is needed"_s);
+        QCOMPARE(errorOf(u"0:1e-9:1"_s), u"The range has more than 10000000 elements"_s);
+        QCOMPARE(errorOf(u"cross([1 2], [3 4])"_s), u"cross needs two vectors of three elements"_s);
+        QCOMPARE(errorOf(u"hypot([1 2], 3, 4)"_s), u"hypot takes 2 arguments"_s);
+    }
+
     void evaluateWithBindsOneName()
     {
         env.setVariable(u"x"_s, 100);
         const ExprPtr expr = parseExpression(u"x^2"_s);
-        QCOMPARE(env.evaluateWith(expr, u"x"_s, 3), 9.0);
-        QCOMPARE(env.variable(u"x"_s), 100.0);
+        QCOMPARE(env.evaluateWith(expr, u"x"_s, 3).number(), 9.0);
+        QCOMPARE(env.variable(u"x"_s).number(), 100.0);
     }
 };
 

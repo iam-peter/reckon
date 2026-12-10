@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Expression.h"
-#include "Number.h"
+#include "Value.h"
 
 #include <QHash>
 #include <QList>
@@ -21,7 +21,8 @@ struct UserFunction
     QString source; // the body as typed
 };
 
-// A function a script defined, called with its arguments evaluated.
+// A function a script defined, called with its arguments evaluated, for
+// each element when they are vectors.
 struct ScriptFunction
 {
     int arity = -1; // -1: any number of arguments
@@ -46,7 +47,7 @@ public:
     virtual bool isFunction(const QString &name) const = 0;
     // The value or the function of a name the scope owns. Throws when the
     // entry behind it has an error or the names depend on each other.
-    virtual Number variable(const QString &name, int position) = 0;
+    virtual Value variable(const QString &name, int position) = 0;
     virtual const UserFunction &function(const QString &name, int position) = 0;
     // The entry that owns `name`, "$3", to say where to change it.
     virtual QString owner(const QString &name) const = 0;
@@ -56,7 +57,8 @@ public:
 };
 
 // The variables, the functions the user and scripts defined and the
-// angle unit: everything an expression is evaluated against. The
+// angle unit: everything an expression is evaluated against. Variables
+// hold numbers or vectors. The
 // constants pi and e, and `ans`, read like variables; pi and e cannot be
 // assigned. Function parameters live in frames pushed for the duration of
 // a call, so a parameter hides a variable of the same name.
@@ -68,15 +70,15 @@ public:
     AngleUnit angleUnit = AngleUnit::Radians;
 
     // Throws for an unknown name.
-    Number variable(const QString &name, int position = -1) const;
+    Value variable(const QString &name, int position = -1) const;
     bool hasVariable(const QString &name) const;
     static bool isConstant(const QString &name);
     // Throws for a constant or a function's name.
-    void assign(const QString &name, Number value, int position = -1);
-    void setVariable(const QString &name, Number value) { m_variables.insert(name, value); }
+    void assign(const QString &name, const Value &value, int position = -1);
+    void setVariable(const QString &name, const Value &value) { m_variables.insert(name, value); }
     void removeVariable(const QString &name) { m_variables.remove(name); }
     void clearVariables() { m_variables.clear(); }
-    const QHash<QString, Number> &variables() const { return m_variables; }
+    const QHash<QString, Value> &variables() const { return m_variables; }
 
     bool isFunction(const QString &name) const;
     bool isBuiltinFunction(const QString &name) const;
@@ -90,7 +92,10 @@ public:
     void clearScriptFunctions() { m_scriptFunctions.clear(); }
     const QHash<QString, ScriptFunction> &scriptFunctions() const { return m_scriptFunctions; }
 
-    Number call(const QString &name, const QList<Number> &arguments, int position = -1);
+    // A function given vectors works on each element in turn, a number
+    // going with every element; one that takes any number of arguments,
+    // such as sum or max, takes the elements as its arguments.
+    Value call(const QString &name, const QList<Value> &arguments, int position = -1);
 
     // For the parser: `name(` calls unless `name` is a variable, which a
     // parenthesis then multiplies.
@@ -100,7 +105,7 @@ public:
 
     // Evaluates `expr` with `name` bound to `value`, hiding any variable
     // of that name: the graph samples y = f(x) this way.
-    Number evaluateWith(const ExprPtr &expr, const QString &name, Number value);
+    Value evaluateWith(const ExprPtr &expr, const QString &name, Number value);
 
     // Angles go into the trigonometric functions in the current unit.
     Number toRadians(Number angle) const;
@@ -114,10 +119,15 @@ public:
     void setScope(BindingScope *scope) { m_scope = scope; }
     // The history evaluates an entry with the frames of a call that asked
     // for its value set aside, so parameters never leak into it.
-    QList<QHash<QString, Number>> takeFrames() { return std::exchange(m_frames, {}); }
-    void restoreFrames(QList<QHash<QString, Number>> frames) { m_frames = std::move(frames); }
+    QList<QHash<QString, Value>> takeFrames() { return std::exchange(m_frames, {}); }
+    void restoreFrames(QList<QHash<QString, Value>> frames) { m_frames = std::move(frames); }
 
 private:
+    // `call` of the numbers in each place; `lenient` makes an error in
+    // one place NaN there.
+    template <typename F>
+    Value eachElement(const QList<Value> &arguments, int position, bool lenient, F call);
+
     void note(const QString &name) const
     {
         if (m_scope)
@@ -125,8 +135,8 @@ private:
     }
 
     BindingScope *m_scope = nullptr;
-    QHash<QString, Number> m_variables;
+    QHash<QString, Value> m_variables;
     QHash<QString, UserFunction> m_userFunctions;
     QHash<QString, ScriptFunction> m_scriptFunctions;
-    QList<QHash<QString, Number>> m_frames;
+    QList<QHash<QString, Value>> m_frames;
 };

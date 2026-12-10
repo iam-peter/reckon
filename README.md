@@ -123,6 +123,17 @@ copying a number, and `f(x) = x * k` reads `k` whenever it runs.
   degrees, see the status bar), hyperbolics, logarithms, rounding,
   statistics of any number of values (`min`, `max`, `sum`, `average`,
   `median`, `stddev` …), `gcd`, `lcm`, `binomial`, `gamma`, and more.
+- Vectors, as MATLAB has them: ranges `1:5` and `0:0.1:1`, and
+  brackets, `[1, 2, 3]` or `[1 2 3]`, with vectors among the elements
+  spliced in. Arithmetic, comparisons and functions go element by
+  element, a number going with every element: `v.^2 - 1`, `2 * v`,
+  `sqrt(1:4)`. Two vectors multiply with `.*`, divide with `./` and raise
+  with `.^`, since `*`, `/` and `^` of two vectors would be matrix
+  algebra. Functions of any number of values take a vector's elements,
+  `sum(1:10)` or `max(v)`, and `length`, `linspace`, `cumsum`,
+  `cumprod`, `diff`, `sort`, `flip`, `dot`, `cross` and `norm` work on
+  whole vectors. Dividing by zero inside a vector gives `∞` rather than
+  an error, as it does in MATLAB, so `1 ./ v` plots where it can.
 
 Results come out in the format and precision set in the Settings menu or
 the status bar: general, fixed, scientific, engineering, binary, octal or
@@ -163,8 +174,10 @@ Scripts see the calculator as `calc`:
 
 ```js
 calc.eval("2 + 2")              // evaluates an expression, returns the number
+calc.eval("0:0.5:2")            // vectors as arrays: [0, 0.5, 1, 1.5, 2]
 calc.run("x = 5")               // evaluates into the history, as if typed
 calc.get("x"); calc.set("x", 1); calc.has("x"); calc.ans
+calc.set("v", [1, 2, 3])        // an array becomes a vector
 calc.define("cube", x => x * x * x)   // cube(3) now works in expressions
 calc.undefine("cube")
 calc.format(1 / 3)              // "0.333333333333333", like a result
@@ -175,8 +188,9 @@ print("hello", 42)              // goes to the output
 Ctrl+Enter in the editor runs the script; scripts are saved as you type,
 in the application data folder. A function `calc.define`s takes as many
 arguments as it declares; one declaring none, such as `(...v) => …`,
-takes any number. A script named `startup` runs every time Reckon
-starts, which is the place for functions you use often.
+takes any number. Given vectors, it is called for each element. A script
+named `startup` runs every time Reckon starts, which is the place for
+functions you use often.
 
 Scripts take part in the bindings. What a script function reads through
 `calc.get` or `calc.eval` is a dependency of the entry calling it, and
@@ -325,20 +339,21 @@ with the release's version, and fills the stable channel.
 ## Layout
 
 - `src/core` — no Qt Quick dependency: the `Lexer` and `Parser` of the
-  expression language, the `Environment` (variables, user and script
-  functions, the angle unit) the expressions evaluate against, the
-  `Worksheet` (the history as bindings: dependencies, updates, loops),
-  the built-in `Functions` and the table of `Constants`, the `Formatter`
-  of results, the list `Models`, `Calculator` (the facade QML talks to:
-  history, sessions, settings), `ScriptEngine` (QJSEngine with the `calc`
-  object and MATLAB's plotting functions), the `Figure` those draw into,
-  with its `Axes`, `Colormap`s and `Contours`, and `ScriptLibrary`
-  (the script files). QML module `Reckon.Core`.
+  expression language, the `Value`s it computes, numbers or vectors, the
+  `Environment` (variables, user and script functions, the angle unit)
+  the expressions evaluate against, the `Worksheet` (the history as
+  bindings: dependencies, updates, loops), the built-in `Functions` and
+  the table of `Constants`, the `Formatter` of results, the list
+  `Models`, `Calculator` (the facade QML talks to: history, sessions,
+  settings), `ScriptEngine` (QJSEngine with the `calc` object and
+  MATLAB's plotting functions), the `Figure` those draw into, with its
+  `Axes`, `Colormap`s and `Contours`, and `ScriptLibrary` (the script
+  files). QML module `Reckon.Core`.
 - `src/ui` — `GraphView`, the item that samples and paints the curves
-  and the series of a figure's axes, in 3D in `GraphView3D.cpp`; `PlotStyle`, the line styles,
-  markers and ticks it shares with the legend's `SeriesSwatch` and the
-  `ColorBar`; `ExpressionHighlighter` for
-  the expression line; `Clipboard`, `Fonts`.
+  and the series of a figure's axes, in 3D in `GraphView3D.cpp`;
+  `PlotStyle`, the line styles, markers and ticks it shares with the
+  legend's `SeriesSwatch` and the `ColorBar`; `ExpressionHighlighter`
+  for the expression line; `Clipboard`, `Fonts`.
 - `src/qml` — the window (`Main`) with its tabs: the calculator's
   `Display`, `Editor` with its completer and `Keypad`, the `GraphPane`
   and the `ScriptPane` with an `AxesView` per subplot; and the
@@ -354,8 +369,6 @@ with the release's version, and fills the stable channel.
 
 - Arbitrary precision and complex numbers, as SpeedCrunch has them.
 - Unit conversions (`3 feet in meters`).
-- Vectors in the expression language, `0:0.1:10` and `.*`, as MATLAB
-  has them.
 - A table of values next to the graph.
 - Python scripting next to JavaScript, by embedding CPython.
 - A bit field view of the result.

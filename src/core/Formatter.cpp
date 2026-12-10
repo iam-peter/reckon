@@ -1,6 +1,7 @@
 #include "Formatter.h"
 
 #include <QLocale>
+#include <QStringList>
 
 #include <cmath>
 
@@ -149,4 +150,23 @@ QString formatNumber(Number value, const NumberFormat &format)
         return based(value, 16, u"0x"_s, format.precision);
     }
     return QString::number(value);
+}
+
+QString formatResult(const Value &value, const NumberFormat &format, qsizetype limit)
+{
+    if (!value.isVector())
+        return formatNumber(value.at(0), format);
+    const qsizetype n = value.size();
+    const bool cut = limit > 0 && n > limit;
+    // The first ones and the last two.
+    const qsizetype head = cut ? std::max<qsizetype>(limit - 2, 1) : n;
+    QStringList parts;
+    for (qsizetype i = 0; i < head; ++i)
+        parts.append(formatNumber(value.at(i), format));
+    if (cut) {
+        parts.append(u"…"_s);
+        for (qsizetype i = n - 2; i < n; ++i)
+            parts.append(formatNumber(value.at(i), format));
+    }
+    return u'[' + parts.join(u", "_s) + u']';
 }

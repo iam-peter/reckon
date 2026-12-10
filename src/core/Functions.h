@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Number.h"
+#include "Value.h"
 
 #include <QList>
 #include <QString>
@@ -20,6 +20,8 @@ struct FunctionInfo
     int minArgs = 1;
     int maxArgs = 1; // -1: any number
     std::function<Number(const QList<Number> &, const Environment &)> call;
+    // For functions of whole vectors, such as cumsum, in place of call.
+    std::function<Value(const QList<Value> &, const Environment &)> callValues;
 
     // "one argument", "1 or 2 arguments", "at least one argument".
     QString arityDescription() const;

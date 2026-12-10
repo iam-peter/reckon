@@ -17,8 +17,14 @@ QVariant HistoryModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case ExpressionRole:
         return entry.expression;
-    case ValueRole:
-        return entry.value;
+    case ValueRole: {
+        if (!entry.value.isVector())
+            return entry.value.at(0);
+        QVariantList elements;
+        for (qsizetype i = 0; i < entry.value.size(); ++i)
+            elements.append(entry.value.at(i));
+        return elements;
+    }
     case ResultRole:
         return entry.result;
     case ErrorRole:
@@ -106,7 +112,7 @@ void HistoryModel::sync(const QList<HistoryEntry> &entries)
         emit countChanged();
 }
 
-void HistoryModel::reformat(const std::function<QString(Number)> &format)
+void HistoryModel::reformat(const std::function<QString(const Value &)> &format)
 {
     for (HistoryEntry &entry : m_entries) {
         if (entry.error.isEmpty() && !entry.definition)

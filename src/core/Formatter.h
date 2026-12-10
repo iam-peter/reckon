@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Number.h"
+#include "Value.h"
 
 #include <QString>
 
@@ -18,3 +18,6 @@ struct NumberFormat
 };
 
 QString formatNumber(Number value, const NumberFormat &format = {});
+// A number as formatNumber() has it, a vector as [1, 2, 3]; past `limit`
+// elements, unless it is 0, the middle ones give way to an ellipsis.
+QString formatResult(const Value &value, const NumberFormat &format = {}, qsizetype limit = 0);

@@ -33,7 +33,7 @@ public:
         QStringList names;
         bool definesFunction = false;
 
-        Number value = 0;
+        Value value;
         QString error;
         int errorPosition = -1;
         QString definition; // `f(x) = body` as shown, for a definition
@@ -99,7 +99,7 @@ public:
     bool owns(const QString &name) const override;
     bool isVariable(const QString &name) const override;
     bool isFunction(const QString &name) const override;
-    Number variable(const QString &name, int position) override;
+    Value variable(const QString &name, int position) override;
     const UserFunction &function(const QString &name, int position) override;
     QString owner(const QString &name) const override;
     bool isEvaluating() const override { return !m_stack.isEmpty(); }
@@ -115,7 +115,7 @@ private:
     void update(QSet<QString> changed, QSet<int> dirty, int fresh = -1);
     void evaluate(int index);
     void ensureEvaluated(int index, int position);
-    Number answer(int position);
+    Value answer(int position);
     void checkTargets(const Statement &statement, int index) const;
 
     Environment *m_env;

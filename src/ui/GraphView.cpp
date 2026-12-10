@@ -689,7 +689,7 @@ Number GraphView::sample(const Curve &curve, qreal x) const
     if ((std::isfinite(curve.from) && x < curve.from) || (std::isfinite(curve.to) && x > curve.to))
         return std::nan("");
     try {
-        return m_calculator->environment().evaluateWith(curve.expr, u"x"_s, x);
+        return m_calculator->environment().evaluateWith(curve.expr, u"x"_s, x).number();
     } catch (const CalcError &) {
         return std::nan("");
     }

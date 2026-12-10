@@ -26,7 +26,7 @@ bool Environment::isConstant(const QString &name)
     return name == u"pi"_s || name == u"e"_s;
 }
 
-Number Environment::variable(const QString &name, int position) const
+Value Environment::variable(const QString &name, int position) const
 {
     for (auto frame = m_frames.crbegin(); frame != m_frames.crend(); ++frame) {
         const auto it = frame->constFind(name);
@@ -57,7 +57,7 @@ bool Environment::hasVariable(const QString &name) const
     return m_variables.contains(name) || isConstant(name);
 }
 
-void Environment::assign(const QString &name, Number value, int position)
+void Environment::assign(const QString &name, const Value &value, int position)
 {
     if (isResultName(name))
         throw CalcError{u"%1 cannot be assigned"_s.arg(name), position};
@@ -101,7 +101,7 @@ void Environment::defineScriptFunction(const QString &name, const ScriptFunction
     m_scriptFunctions.insert(name, function);
 }
 
-Number Environment::call(const QString &name, const QList<Number> &arguments, int position)
+Value Environment::call(const QString &name, const QList<Value> &arguments, int position)
 {
     note(name);
     const UserFunction *user = nullptr;
@@ -120,7 +120,7 @@ Number Environment::call(const QString &name, const QList<Number> &arguments, in
             throw CalcError{u"%1 takes %2"_s.arg(name, argumentCount(int(function.parameters.size()))), position};
         if (m_frames.size() >= MaxCallDepth)
             throw CalcError{u"%1 calls itself too deeply"_s.arg(name), position};
-        QHash<QString, Number> frame;
+        QHash<QString, Value> frame;
         for (int i = 0; i < arguments.size(); ++i)
             frame.insert(function.parameters[i], arguments[i]);
         m_frames.append(frame);
@@ -128,7 +128,7 @@ Number Environment::call(const QString &name, const QList<Number> &arguments, in
         // rethrows: MSVC keeps every active catch block on the stack, and
         // MaxCallDepth nested rethrows overflow the 1 MB Windows stack.
         struct FramePopper {
-            QList<QHash<QString, Number>> &frames;
+            QList<QHash<QString, Value>> &frames;
             ~FramePopper() { frames.removeLast(); }
         } popper{m_frames};
         return function.body->evaluate(*this);
@@ -137,7 +137,8 @@ Number Environment::call(const QString &name, const QList<Number> &arguments, in
         if (it->arity >= 0 && arguments.size() != it->arity)
             throw CalcError{u"%1 takes %2"_s.arg(name, argumentCount(it->arity)), position};
         try {
-            return it->call(arguments);
+            return eachElement(arguments, position, false,
+                               [&it](const QList<Number> &numbers) { return it->call(numbers); });
         } catch (CalcError &error) {
             if (error.position < 0)
                 error.position = position;
@@ -145,12 +146,32 @@ Number Environment::call(const QString &name, const QList<Number> &arguments, in
         }
     }
     if (const FunctionInfo *builtin = findBuiltinFunction(name)) {
-        if (arguments.size() < builtin->minArgs
-            || (builtin->maxArgs >= 0 && arguments.size() > builtin->maxArgs)) {
-            throw CalcError{u"%1 takes %2"_s.arg(name, builtin->arityDescription()), position};
+        // sum(v), max(v, 10): the elements are the arguments.
+        QList<Value> spread;
+        bool vectors = false;
+        if (builtin->maxArgs < 0 && !builtin->callValues) {
+            for (const Value &argument : arguments) {
+                vectors = vectors || argument.isVector();
+                for (qsizetype i = 0; i < argument.size(); ++i)
+                    spread.append(argument.at(i));
+            }
+            if (vectors && spread.size() < builtin->minArgs) {
+                if (spread.isEmpty() && (name == u"sum"_s || name == u"product"_s || name == u"prod"_s))
+                    return name == u"sum"_s ? 0 : 1;
+                throw CalcError{u"%1 needs %2"_s.arg(name, builtin->minArgs == 1
+                                                               ? u"a value"_s
+                                                               : u"%1 values"_s.arg(builtin->minArgs)),
+                                position};
+            }
         }
+        const QList<Value> &given = vectors ? spread : arguments;
+        if (given.size() < builtin->minArgs || (builtin->maxArgs >= 0 && given.size() > builtin->maxArgs))
+            throw CalcError{u"%1 takes %2"_s.arg(name, builtin->arityDescription()), position};
         try {
-            return builtin->call(arguments, *this);
+            if (builtin->callValues)
+                return builtin->callValues(given, *this);
+            return eachElement(given, position, true,
+                               [&](const QList<Number> &numbers) { return builtin->call(numbers, *this); });
         } catch (CalcError &error) {
             if (error.position < 0)
                 error.position = position;
@@ -158,6 +179,45 @@ Number Environment::call(const QString &name, const QList<Number> &arguments, in
         }
     }
     throw CalcError{u"Unknown function %1"_s.arg(name), position};
+}
+
+template <typename F>
+Value Environment::eachElement(const QList<Value> &arguments, int position, bool lenient, F call)
+{
+    qsizetype size = -1;
+    const Value *sized = nullptr;
+    for (const Value &argument : arguments) {
+        if (!argument.isVector())
+            continue;
+        if (sized)
+            checkSameSize(*sized, argument, position);
+        sized = &argument;
+        size = argument.size();
+    }
+    QList<Number> numbers(arguments.size());
+    if (size < 0) {
+        for (qsizetype k = 0; k < arguments.size(); ++k)
+            numbers[k] = arguments[k].at(0);
+        return call(numbers);
+    }
+    QList<Number> result;
+    result.reserve(size);
+    for (qsizetype i = 0; i < size; ++i) {
+        for (qsizetype k = 0; k < arguments.size(); ++k)
+            numbers[k] = arguments[k].at(i);
+        // sqrt(-1:1): an element a built-in function is not defined
+        // for is NaN, as it would be in a plot.
+        if (lenient) {
+            try {
+                result.append(call(numbers));
+            } catch (const CalcError &) {
+                result.append(std::nan(""));
+            }
+        } else {
+            result.append(call(numbers));
+        }
+    }
+    return Value::vector(std::move(result));
 }
 
 FunctionPredicate Environment::callPredicate() const
@@ -170,11 +230,11 @@ QString Environment::argumentCount(int count)
     return count == 1 ? u"one argument"_s : u"%1 arguments"_s.arg(count);
 }
 
-Number Environment::evaluateWith(const ExprPtr &expr, const QString &name, Number value)
+Value Environment::evaluateWith(const ExprPtr &expr, const QString &name, Number value)
 {
-    m_frames.append({{name, value}});
+    m_frames.append({{name, Value(value)}});
     try {
-        const Number result = expr->evaluate(*this);
+        Value result = expr->evaluate(*this);
         m_frames.removeLast();
         return result;
     } catch (...) {

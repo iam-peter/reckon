@@ -78,6 +78,9 @@ public:
     // anything: empty on an error or for a definition.
     Q_INVOKABLE QString preview(const QString &expression) const;
     Q_INVOKABLE QString formatValue(double value) const;
+    // A vector shows ShownElements of its elements at most.
+    QString formatValue(const Value &value) const;
+    static constexpr qsizetype ShownElements = 30;
     // Names starting with `prefix`, as maps with text (the name, functions
     // with their parenthesis), insert (what to put in) and detail.
     Q_INVOKABLE QVariantList completions(const QString &prefix) const;
@@ -153,8 +156,8 @@ private:
     void unbindVariable(const QString &name);
     void forgetVariable(const QString &name);
     void renameVariable(const QString &from, const QString &to);
-    std::optional<Number> currentValue(const QString &name) const;
-    static QString numberText(Number value);
+    std::optional<Value> currentValue(const QString &name) const;
+    static QString numberText(const Value &value);
     // How many entries, functions and curves refer to each name.
     QHash<QString, int> referenceCounts() const;
     void unbindFunction(const QString &name);

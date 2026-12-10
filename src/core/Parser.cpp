@@ -11,22 +11,22 @@ namespace {
 struct NumberExpr : Expr
 {
     Number value;
-    Number evaluate(Environment &) const override { return value; }
+    Value evaluate(Environment &) const override { return value; }
 };
 
 struct VariableExpr : Expr
 {
     QString name;
-    Number evaluate(Environment &env) const override { return env.variable(name, position); }
+    Value evaluate(Environment &env) const override { return env.variable(name, position); }
 };
 
 struct CallExpr : Expr
 {
     QString name;
     QList<ExprPtr> arguments;
-    Number evaluate(Environment &env) const override
+    Value evaluate(Environment &env) const override
     {
-        QList<Number> values;
+        QList<Value> values;
         values.reserve(arguments.size());
         for (const ExprPtr &argument : arguments)
             values.append(argument->evaluate(env));
@@ -38,11 +38,59 @@ struct AssignExpr : Expr
 {
     QString name;
     ExprPtr value;
-    Number evaluate(Environment &env) const override
+    Value evaluate(Environment &env) const override
     {
-        const Number result = value->evaluate(env);
+        Value result = value->evaluate(env);
         env.assign(name, result, position);
         return result;
+    }
+};
+
+// [a, b, c]: the elements in a row, vectors among them spliced in.
+struct VectorExpr : Expr
+{
+    QList<ExprPtr> elements;
+    Value evaluate(Environment &env) const override
+    {
+        QList<Number> result;
+        for (const ExprPtr &element : elements) {
+            const Value value = element->evaluate(env);
+            if (result.size() + value.size() > MaxVectorSize)
+                throw CalcError{u"The vector is too long"_s, position};
+            for (qsizetype i = 0; i < value.size(); ++i)
+                result.append(value.at(i));
+        }
+        return Value::vector(std::move(result));
+    }
+};
+
+// from:to and from:step:to, MATLAB's colon: from, from + step and so on
+// as far as to, which a step that does not fit leaves out.
+struct RangeExpr : Expr
+{
+    ExprPtr from;
+    ExprPtr step; // null for 1
+    ExprPtr to;
+    Value evaluate(Environment &env) const override
+    {
+        const Number first = from->evaluate(env).number(from->position);
+        const Number by = step ? step->evaluate(env).number(step->position) : 1;
+        const Number last = to->evaluate(env).number(to->position);
+        if (!std::isfinite(first) || !std::isfinite(by) || !std::isfinite(last))
+            throw CalcError{u"A range needs finite numbers"_s, position};
+        if (by == 0 || (by > 0 && first > last) || (by < 0 && first < last))
+            return Value::vector({});
+        // Rounding must not lose the last element of 0:0.1:1.
+        const Number steps = std::floor((last - first) / by + 1e-10);
+        if (steps + 1 > Number(MaxVectorSize))
+            throw CalcError{u"The range has more than %1 elements"_s.arg(MaxVectorSize), position};
+        QList<Number> result;
+        result.reserve(qsizetype(steps) + 1);
+        for (qsizetype k = 0; k <= qsizetype(steps); ++k)
+            result.append(first + Number(k) * by);
+        if (std::fabs(result.last() - last) < std::fabs(by) * 1e-10)
+            result.last() = last;
+        return Value::vector(std::move(result));
     }
 };
 
@@ -52,22 +100,28 @@ struct UnaryExpr : Expr
 {
     UnaryOp op;
     ExprPtr operand;
-    Number evaluate(Environment &env) const override
+    Value evaluate(Environment &env) const override
     {
-        const Number x = operand->evaluate(env);
-        switch (op) {
-        case UnaryOp::Negate:
-            return -x;
-        case UnaryOp::Plus:
+        const Value value = operand->evaluate(env);
+        const bool strict = !value.isVector();
+        return elementwise(value, [this, strict](Number x) -> Number {
+            switch (op) {
+            case UnaryOp::Negate:
+                return -x;
+            case UnaryOp::Plus:
+                return x;
+            case UnaryOp::BitNot:
+                return Number(~Environment::toInteger(x, position));
+            case UnaryOp::Factorial:
+                if (x < 0 && std::floor(x) == x) {
+                    if (strict)
+                        throw CalcError{u"Factorial of a negative integer"_s, position};
+                    return std::nan("");
+                }
+                return std::tgamma(x + 1);
+            }
             return x;
-        case UnaryOp::BitNot:
-            return Number(~Environment::toInteger(x, position));
-        case UnaryOp::Factorial:
-            if (x < 0 && std::floor(x) == x)
-                throw CalcError{u"Factorial of a negative integer"_s, position};
-            return std::tgamma(x + 1);
-        }
-        return x;
+        });
     }
 };
 
@@ -80,12 +134,32 @@ enum class BinaryOp {
 struct BinaryExpr : Expr
 {
     BinaryOp op;
+    // .*, ./ and .^, which take two vectors where * / ^ do not.
+    bool elementWise = false;
     ExprPtr left;
     ExprPtr right;
-    Number evaluate(Environment &env) const override
+
+    Value evaluate(Environment &env) const override
     {
-        const Number a = left->evaluate(env);
-        const Number b = right->evaluate(env);
+        const Value a = left->evaluate(env);
+        const Value b = right->evaluate(env);
+        if (a.isVector() && b.isVector() && !elementWise) {
+            // As MATLAB has it: * / ^ of two rows would be matrix algebra.
+            if (op == BinaryOp::Multiply)
+                throw CalcError{u"Use .* to multiply vectors element by element"_s, position};
+            if (op == BinaryOp::Divide)
+                throw CalcError{u"Use ./ to divide vectors element by element"_s, position};
+            if (op == BinaryOp::Power)
+                throw CalcError{u"Use .^ to raise vectors element by element"_s, position};
+        }
+        // A number divided by zero is an error; in a vector it is what
+        // IEEE says, Inf or NaN, so 1 ./ x plots where it can.
+        const bool strict = !a.isVector() && !b.isVector();
+        return elementwise(a, b, [this, strict](Number x, Number y) { return apply(x, y, strict); }, position);
+    }
+
+    Number apply(Number a, Number b, bool strict) const
+    {
         switch (op) {
         case BinaryOp::Add:
             return a + b;
@@ -94,19 +168,19 @@ struct BinaryExpr : Expr
         case BinaryOp::Multiply:
             return a * b;
         case BinaryOp::Divide:
-            if (b == 0)
+            if (b == 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
             return a / b;
         case BinaryOp::Power:
-            if (a == 0 && b < 0)
+            if (a == 0 && b < 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
             return std::pow(a, b);
         case BinaryOp::Modulo:
-            if (b == 0)
+            if (b == 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
             return std::fmod(a, b);
         case BinaryOp::IntDivide:
-            if (b == 0)
+            if (b == 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
             return std::trunc(a / b);
         case BinaryOp::And:
@@ -145,10 +219,14 @@ struct BinaryExpr : Expr
 };
 
 // Recursive descent over the tokens, lowest precedence first:
-// assignment, or, xor, and, equality, comparison, shifts, + -, * / mod
-// div and implicit multiplication, unary - + ~ not, ^ (right-associative,
-// binding tighter than unary minus on its left but allowing one on its
-// right), then postfix ! and the primaries.
+// assignment, or, xor, and, equality, comparison, ranges a:b and
+// a:step:b, shifts, + -, * / .* ./ mod div and implicit multiplication,
+// unary - + ~ not, ^ and .^ (right-associative, binding tighter than
+// unary minus on its left but allowing one on its right), then postfix !
+// and the primaries, vectors in brackets among them.
+//
+// In brackets, as in MATLAB, a space separates elements where it could:
+// [1 2], [a b] and [1 -2] have two elements, [1 - 2] and [2a] one.
 class Parser
 {
 public:
@@ -307,7 +385,7 @@ private:
     }
     ExprPtr comparison()
     {
-        return binaryChain(&Parser::shift, {{"<=", BinaryOp::LessEqual}, {">=", BinaryOp::GreaterEqual},
+        return binaryChain(&Parser::range, {{"<=", BinaryOp::LessEqual}, {">=", BinaryOp::GreaterEqual},
                                             {"<", BinaryOp::Less}, {">", BinaryOp::Greater}});
     }
     ExprPtr shift()
@@ -315,9 +393,38 @@ private:
         return binaryChain(&Parser::additive, {{"<<", BinaryOp::ShiftLeft}, {"shl", BinaryOp::ShiftLeft},
                                                {">>", BinaryOp::ShiftRight}, {"shr", BinaryOp::ShiftRight}});
     }
+    ExprPtr range()
+    {
+        ExprPtr from = shift();
+        if (peek().type != Token::Colon)
+            return from;
+        auto node = std::make_shared<RangeExpr>();
+        node->position = take().position;
+        node->from = from;
+        node->to = shift();
+        if (peek().type == Token::Colon) {
+            take();
+            node->step = node->to;
+            node->to = shift();
+        }
+        return node;
+    }
+
     ExprPtr additive()
     {
-        return binaryChain(&Parser::multiplicative, {{"+", BinaryOp::Add}, {"-", BinaryOp::Subtract}});
+        ExprPtr left = multiplicative();
+        while (isOperator(u"+"_s) || isOperator(u"-"_s)) {
+            // [1 -2]: a sign that starts the next element.
+            if (inRow() && spaceBefore() && !spaceAfter())
+                return left;
+            auto node = std::make_shared<BinaryExpr>();
+            node->op = peek().text == u"+"_s ? BinaryOp::Add : BinaryOp::Subtract;
+            node->position = take().position;
+            node->left = left;
+            node->right = multiplicative();
+            left = node;
+        }
+        return left;
     }
 
     ExprPtr multiplicative()
@@ -325,15 +432,19 @@ private:
         ExprPtr left = unary();
         while (true) {
             BinaryOp op;
-            if (isOperator(u"*"_s))
+            const bool elementWise = isOperator(u".*"_s) || isOperator(u"./"_s);
+            if (isOperator(u"*"_s) || isOperator(u".*"_s))
                 op = BinaryOp::Multiply;
-            else if (isOperator(u"/"_s))
+            else if (isOperator(u"/"_s) || isOperator(u"./"_s))
                 op = BinaryOp::Divide;
             else if (isOperator(u"%"_s) || isOperator(u"mod"_s))
                 op = BinaryOp::Modulo;
             else if (isOperator(u"div"_s))
                 op = BinaryOp::IntDivide;
             else if (peek().type == Token::Identifier || peek().type == Token::LeftParen) {
+                // [a b]: the next element.
+                if (inRow() && spaceBefore())
+                    return left;
                 // 2x, 2(3), (1)(2): multiplication without a sign.
                 auto node = std::make_shared<BinaryExpr>();
                 node->position = peek().position;
@@ -348,6 +459,7 @@ private:
             auto node = std::make_shared<BinaryExpr>();
             node->position = take().position;
             node->op = op;
+            node->elementWise = elementWise;
             node->left = left;
             node->right = unary();
             left = node;
@@ -375,9 +487,10 @@ private:
     ExprPtr power()
     {
         ExprPtr base = postfix();
-        if (!isOperator(u"^"_s))
+        if (!isOperator(u"^"_s) && !isOperator(u".^"_s))
             return base;
         auto node = std::make_shared<BinaryExpr>();
+        node->elementWise = isOperator(u".^"_s);
         node->position = take().position;
         node->op = BinaryOp::Power;
         node->left = base;
@@ -421,6 +534,7 @@ private:
             node->position = token.position;
             node->name = token.text;
             take(); // (
+            m_rows.append(false);
             if (peek().type != Token::RightParen) {
                 while (true) {
                     node->arguments.append(expression());
@@ -432,14 +546,19 @@ private:
                 }
             }
             expect(Token::RightParen, u")"_s);
+            m_rows.removeLast();
             return node;
         }
         case Token::LeftParen: {
             take();
+            m_rows.append(false);
             ExprPtr inner = expression();
             expect(Token::RightParen, u")"_s);
+            m_rows.removeLast();
             return inner;
         }
+        case Token::LeftBracket:
+            return vector();
         case Token::End:
             throw CalcError{u"Expression is incomplete"_s, token.position};
         default:
@@ -447,10 +566,48 @@ private:
         }
     }
 
+    // [1, 2 3]: elements after commas, or after spaces.
+    ExprPtr vector()
+    {
+        auto node = std::make_shared<VectorExpr>();
+        node->position = take().position;
+        m_rows.append(true);
+        while (peek().type != Token::RightBracket) {
+            node->elements.append(expression());
+            if (peek().type == Token::Comma) {
+                take();
+                if (peek().type == Token::RightBracket)
+                    throw CalcError{u"Element expected"_s, peek().position};
+            } else if (peek().type == Token::Semicolon) {
+                throw CalcError{u"Vectors are rows: separate elements with commas or spaces"_s, peek().position};
+            } else if (peek().type != Token::RightBracket && !spaceBefore()) {
+                if (peek().type == Token::End)
+                    throw CalcError{u"Expected ]"_s, peek().position};
+                throw CalcError{u"Unexpected %1"_s.arg(describe(peek())), peek().position};
+            }
+        }
+        take();
+        m_rows.removeLast();
+        return node;
+    }
+
+    // Directly inside brackets, where spaces separate elements.
+    bool inRow() const { return !m_rows.isEmpty() && m_rows.last(); }
+    bool spaceBefore() const
+    {
+        if (m_index == 0 || m_index >= m_tokens.size())
+            return false;
+        const Token &previous = m_tokens[m_index - 1];
+        return peek().position > previous.position + previous.length;
+    }
+    bool spaceAfter() const { return peek(1).position > peek().position + peek().length; }
+
     QString m_text;
     QList<Token> m_tokens;
     FunctionPredicate m_isFunction;
     int m_index = 0;
+    // For each bracket or parenthesis open: true for a bracket.
+    QList<bool> m_rows;
 };
 
 } // namespace

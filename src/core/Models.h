@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Number.h"
+#include "Value.h"
 
 #include <QAbstractListModel>
 #include <QList>
@@ -12,7 +12,7 @@ struct HistoryEntry
 {
     int id = 0; // the result is `$id`
     QString expression;
-    Number value = 0;
+    Value value;
     QString result; // the value as formatted, or empty for an error
     QString error;
     int errorPosition = -1;
@@ -54,7 +54,7 @@ public:
     void sync(const QList<HistoryEntry> &entries);
     const QList<HistoryEntry> &entries() const { return m_entries; }
     // Rewrites every result after the number format changed.
-    void reformat(const std::function<QString(Number)> &format);
+    void reformat(const std::function<QString(const Value &)> &format);
 
     Q_INVOKABLE QString expressionAt(int row) const;
     Q_INVOKABLE QString resultAt(int row) const;

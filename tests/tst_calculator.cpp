@@ -1218,6 +1218,62 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(fails(u"axis([0, 1, 0, 1, 2, 1])"_s));
     }
 
+    void vectorsInTheCalculator()
+    {
+        Calculator calc;
+        QVERIFY(calc.evaluate(u"v = 1:4"_s));
+        QCOMPARE(resultAt(calc, 0), u"[1, 2, 3, 4]"_s);
+        QCOMPARE(roleAt(calc, 0, HistoryModel::ValueRole).toList().size(), 4);
+        QVERIFY(calc.evaluate(u"v.^2"_s));
+        QCOMPARE(calc.ans(), u"[1, 4, 9, 16]"_s);
+        QVERIFY(calc.evaluate(u"sum(ans)"_s));
+        QCOMPARE(calc.ans(), u"30"_s);
+        QCOMPARE(calc.preview(u"v * 10"_s), u"[10, 20, 30, 40]"_s);
+        // NaN and Inf are elements like any other; on their own, errors.
+        QVERIFY(calc.evaluate(u"1 ./ (v - 1)"_s));
+        QCOMPARE(resultAt(calc, 3), u"[∞, 1, 0.5, 0.333333333333333]"_s);
+        // Long ones show their start and end.
+        QVERIFY(calc.evaluate(u"0:100"_s));
+        QCOMPARE(resultAt(calc, 4), u"[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, "
+                                    "22, 23, 24, 25, 26, 27, …, 99, 100]"_s);
+        // The format applies to each element.
+        calc.setResultFormat(Calculator::Hexadecimal);
+        QCOMPARE(resultAt(calc, 0), u"[0x1, 0x2, 0x3, 0x4]"_s);
+        calc.setResultFormat(Calculator::General);
+        // Editing a vector updates what depends on it.
+        QVERIFY(calc.edit(0, u"v = [2 4]"_s));
+        QCOMPARE(resultAt(calc, 1), u"[4, 16]"_s);
+        QCOMPARE(resultAt(calc, 2), u"20"_s);
+        QVERIFY(!calc.evaluate(u"v * v"_s));
+        QCOMPARE(errorAt(calc, 5), u"Use .* to multiply vectors element by element"_s);
+        // Sessions keep them, and a variable that goes leaves its value.
+        QCOMPARE(calc.setVariable(u"w"_s, u"[0.5, 1]"_s), QString());
+        QVERIFY(calc.evaluate(u"w + 1"_s));
+        Calculator other;
+        QVERIFY(other.loadSessionJson(calc.sessionJson()));
+        QCOMPARE(other.environment().variable(u"w"_s), Value::vector({0.5, 1}));
+        QCOMPARE(resultAt(other, 6), u"[1.5, 2]"_s);
+        calc.removeVariable(u"w"_s);
+        QCOMPARE(calc.history()->expressionAt(6), u"[0.5, 1] + 1"_s);
+        QCOMPARE(resultAt(calc, 6), u"[1.5, 2]"_s);
+
+        // Scripts get arrays and give them.
+        ScriptEngine *script = calc.script();
+        QVERIFY(script->run(u"const r = calc.eval('linspace(0, 1, 3)'); print(Array.isArray(r), r.join(' '));"
+                            "calc.set('z', [1, 2, 3]); print(calc.eval('sum(z)'), calc.get('z').length,"
+                            "calc.format([1, 0.5]));"
+                            "plot(calc.eval('0:0.5:2'), calc.eval('(0:0.5:2).^2'))"_s));
+        QVERIFY2(script->output().contains(u"true 0 0.5 1\n6 3 [1, 0.5]\n"_s), qPrintable(script->output()));
+        QCOMPARE(script->figure()->current()->series().first().points.size(), 5);
+        script->clearOutput();
+        QVERIFY(!script->run(u"calc.set('z', ['a'])"_s));
+        QVERIFY(script->output().contains(u"A vector holds numbers only"_s));
+        // A function a script defined goes over the elements.
+        QVERIFY(script->run(u"calc.define('twice', x => 2 * x)"_s));
+        QVERIFY(calc.evaluate(u"twice(1:3)"_s));
+        QCOMPARE(calc.ans(), u"[2, 4, 6]"_s);
+    }
+
     void scriptLibrary()
     {
         QTemporaryDir dir;

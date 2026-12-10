@@ -252,7 +252,9 @@ ListView {
                 color: row.editing ? Theme.preview : row.isError ? Theme.error : Theme.result
                 opacity: row.replaced !== "" && !row.editing ? 0.6 : 1
                 horizontalAlignment: Text.AlignRight
-                wrapMode: Text.WrapAnywhere
+                // A vector breaks between its elements, a number that
+                // does not fit anywhere.
+                wrapMode: Text.Wrap
 
                 MouseArea {
                     id: resultArea

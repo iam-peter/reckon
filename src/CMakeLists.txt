@@ -6,6 +6,7 @@ qt_add_qml_module(reckon_core
     VERSION 1.0
     SOURCES
         core/Number.h
+        core/Value.h core/Value.cpp
         core/Lexer.h core/Lexer.cpp
         core/Expression.h core/Parser.cpp
         core/Environment.h core/Environment.cpp

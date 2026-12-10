@@ -9,6 +9,47 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
+// A number, or a vector as an array.
+QJSValue toScript(QJSEngine *js, const Value &value)
+{
+    if (!value.isVector())
+        return QJSValue(value.at(0));
+    QJSValue array = js->newArray(uint(value.size()));
+    for (qsizetype i = 0; i < value.size(); ++i)
+        array.setProperty(quint32(i), value.at(i));
+    return array;
+}
+
+QVariant toVariant(const Value &value)
+{
+    if (!value.isVector())
+        return value.at(0);
+    QVariantList elements;
+    for (qsizetype i = 0; i < value.size(); ++i)
+        elements.append(value.at(i));
+    return elements;
+}
+
+// A number, or an array of numbers as a vector.
+Value fromScript(const QJSValue &value)
+{
+    if (value.isArray()) {
+        const int length = value.property(u"length"_s).toInt();
+        QList<Number> elements;
+        elements.reserve(length);
+        for (int i = 0; i < length; ++i) {
+            const QJSValue element = value.property(quint32(i));
+            if (!element.isNumber())
+                throw CalcError{u"A vector holds numbers only"_s};
+            elements.append(element.toNumber());
+        }
+        return Value::vector(std::move(elements));
+    }
+    if (!value.isNumber() && !value.isBool())
+        throw CalcError{u"Expected a number or an array of numbers"_s};
+    return value.toNumber();
+}
+
 const QString PlottingFile = u"reckon-plotting.js"_s;
 
 // MATLAB's plotting functions over the figure. Typed arrays become plain
@@ -229,31 +270,31 @@ ScriptApi::ScriptApi(Calculator *calculator, ScriptEngine *engine, QJSEngine *js
 {
 }
 
-double ScriptApi::ans() const
+QJSValue ScriptApi::ans() const
 {
-    return m_calculator->environment().variable(u"ans"_s);
+    return toScript(m_js, m_calculator->environment().variable(u"ans"_s));
 }
 
-double ScriptApi::eval(const QString &expression)
+QJSValue ScriptApi::eval(const QString &expression)
 {
     try {
         Environment &env = m_calculator->environment();
         const ExprPtr expr = parseExpression(expression, env.callPredicate());
-        const QHash<QString, Number> before = env.variables();
-        const Number value = expr->evaluate(env);
+        const QHash<QString, Value> before = env.variables();
+        const Value value = expr->evaluate(env);
         // Assignments inside: the entries reading those names follow.
         if (env.variables() != before) {
             QSet<QString> changed;
             for (auto it = env.variables().cbegin(); it != env.variables().cend(); ++it) {
-                if (before.value(it.key(), std::nan("")) != it.value())
+                if (!before.contains(it.key()) || before.value(it.key()) != it.value())
                     changed.insert(it.key());
             }
             m_calculator->namesChanged(changed);
         }
-        return value;
+        return toScript(m_js, value);
     } catch (const CalcError &error) {
         m_js->throwError(error.message);
-        return std::nan("");
+        return QJSValue(std::nan(""));
     }
 }
 
@@ -274,22 +315,22 @@ bool ScriptApi::busy(const QString &what)
     return true;
 }
 
-double ScriptApi::get(const QString &name)
+QJSValue ScriptApi::get(const QString &name)
 {
     try {
-        return m_calculator->environment().variable(name);
+        return toScript(m_js, m_calculator->environment().variable(name));
     } catch (const CalcError &error) {
         m_js->throwError(error.message);
-        return std::nan("");
+        return QJSValue(std::nan(""));
     }
 }
 
-void ScriptApi::set(const QString &name, double value)
+void ScriptApi::set(const QString &name, const QJSValue &value)
 {
     if (busy(u"calc.set"_s))
         return;
     try {
-        m_calculator->environment().assign(name, value);
+        m_calculator->environment().assign(name, fromScript(value));
         m_calculator->namesChanged({name});
     } catch (const CalcError &error) {
         m_js->throwError(error.message);
@@ -349,9 +390,14 @@ void ScriptApi::undefine(const QString &name)
     m_calculator->namesChanged({name});
 }
 
-QString ScriptApi::format(double value)
+QString ScriptApi::format(const QJSValue &value)
 {
-    return m_calculator->formatValue(value);
+    try {
+        return m_calculator->formatValue(fromScript(value));
+    } catch (const CalcError &error) {
+        m_js->throwError(error.message);
+        return {};
+    }
 }
 
 QVariantList ScriptApi::history()
@@ -361,7 +407,7 @@ QVariantList ScriptApi::history()
         list.append(QVariantMap{
             {u"name"_s, u'$' + QString::number(entry.id)},
             {u"expression"_s, entry.expression},
-            {u"value"_s, entry.value},
+            {u"value"_s, toVariant(entry.value)},
             {u"result"_s, entry.result},
             {u"error"_s, entry.error},
         });

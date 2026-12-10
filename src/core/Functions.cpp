@@ -175,6 +175,8 @@ QList<FunctionInfo> makeFunctions()
     nary(u"sum"_s, u"The sum of the values"_s, sum);
     nary(u"product"_s, u"The product of the values"_s,
          [](const Args &a) { return std::accumulate(a.cbegin(), a.cend(), Number(1), std::multiplies<>()); });
+    nary(u"prod"_s, u"The product of the values"_s,
+         [](const Args &a) { return std::accumulate(a.cbegin(), a.cend(), Number(1), std::multiplies<>()); });
     nary(u"average"_s, u"The arithmetic mean"_s, mean);
     nary(u"mean"_s, u"The arithmetic mean"_s, mean);
     nary(u"geomean"_s, u"The geometric mean"_s, [](const Args &a) {
@@ -247,6 +249,83 @@ QList<FunctionInfo> makeFunctions()
                 throw CalcError{u"Bit count out of range"_s};
             return Number(Environment::toInteger(a[0]) & ((qint64(1) << bits) - 1));
         });
+    // Functions of whole vectors.
+    const QString vectors = u"Vectors"_s;
+    auto whole = [&f, &vectors](const QString &name, const QString &usage, const QString &description, int minArgs,
+                                int maxArgs, std::function<Value(const QList<Value> &)> call) {
+        FunctionInfo info{name, usage, description, vectors, minArgs, maxArgs, {}};
+        info.callValues = [call](const QList<Value> &a, const Environment &) { return call(a); };
+        f.append(info);
+    };
+    // The vector each element of v makes with what came before it.
+    auto running = [](const Value &v, auto fn) {
+        QList<Number> out;
+        out.reserve(v.size());
+        for (qsizetype i = 0; i < v.size(); ++i)
+            out.append(i == 0 ? v.at(0) : fn(out.last(), v.at(i)));
+        return Value::vector(std::move(out));
+    };
+    whole(u"length"_s, u"length(v)"_s, u"The number of elements"_s, 1, 1,
+          [](const QList<Value> &a) { return Value(Number(a[0].size())); });
+    whole(u"numel"_s, u"numel(v)"_s, u"The number of elements"_s, 1, 1,
+          [](const QList<Value> &a) { return Value(Number(a[0].size())); });
+    whole(u"linspace"_s, u"linspace(a, b [, n])"_s, u"n values from a to b evenly apart, 100 if n is not given"_s,
+          2, 3, [](const QList<Value> &a) {
+              const Number from = a[0].number();
+              const Number to = a[1].number();
+              const Number n = a.size() > 2 ? std::floor(a[2].number()) : 100;
+              if (!(n >= 0) || n > Number(MaxVectorSize))
+                  throw CalcError{u"linspace makes 0 to %1 values"_s.arg(MaxVectorSize)};
+              QList<Number> out;
+              for (qsizetype k = 0; k < qsizetype(n); ++k)
+                  out.append(k + 1 == qsizetype(n) ? to : from + (to - from) * Number(k) / (n - 1));
+              return Value::vector(std::move(out));
+          });
+    whole(u"cumsum"_s, u"cumsum(v)"_s, u"The running sum: each element added to those before it"_s, 1, 1,
+          [running](const QList<Value> &a) { return running(a[0], std::plus<Number>()); });
+    whole(u"cumprod"_s, u"cumprod(v)"_s, u"The running product"_s, 1, 1,
+          [running](const QList<Value> &a) { return running(a[0], std::multiplies<Number>()); });
+    whole(u"diff"_s, u"diff(v)"_s, u"The differences between neighboring elements"_s, 1, 1,
+          [](const QList<Value> &a) {
+              QList<Number> out;
+              for (qsizetype i = 1; i < a[0].size(); ++i)
+                  out.append(a[0].at(i) - a[0].at(i - 1));
+              return Value::vector(std::move(out));
+          });
+    whole(u"sort"_s, u"sort(v)"_s, u"The elements from the smallest up"_s, 1, 1, [](const QList<Value> &a) {
+        QList<Number> out = a[0].elements();
+        std::stable_sort(out.begin(), out.end());
+        return a[0].isVector() ? Value::vector(std::move(out)) : a[0];
+    });
+    whole(u"flip"_s, u"flip(v)"_s, u"The elements in reverse order"_s, 1, 1, [](const QList<Value> &a) {
+        QList<Number> out = a[0].elements();
+        std::reverse(out.begin(), out.end());
+        return a[0].isVector() ? Value::vector(std::move(out)) : a[0];
+    });
+    whole(u"dot"_s, u"dot(a, b)"_s, u"The dot product"_s, 2, 2, [](const QList<Value> &a) {
+        checkSameSize(a[0], a[1], -1);
+        const qsizetype n = std::max(a[0].size(), a[1].size());
+        Number total = 0;
+        for (qsizetype i = 0; i < n; ++i)
+            total += a[0].at(i) * a[1].at(i);
+        return Value(total);
+    });
+    whole(u"cross"_s, u"cross(a, b)"_s, u"The cross product of two vectors of three elements"_s, 2, 2,
+          [](const QList<Value> &a) {
+              if (!a[0].isVector() || !a[1].isVector() || a[0].size() != 3 || a[1].size() != 3)
+                  throw CalcError{u"cross needs two vectors of three elements"_s};
+              const Value &u = a[0];
+              const Value &v = a[1];
+              return Value::vector({u.at(1) * v.at(2) - u.at(2) * v.at(1), u.at(2) * v.at(0) - u.at(0) * v.at(2),
+                                    u.at(0) * v.at(1) - u.at(1) * v.at(0)});
+          });
+    whole(u"norm"_s, u"norm(v)"_s, u"The length of v, the square root of the sum of its squares"_s, 1, 1,
+          [](const QList<Value> &a) {
+              Number total = 0;
+              for (qsizetype i = 0; i < a[0].size(); ++i)
+                  total += a[0].at(i) * a[0].at(i);
+              return Value(std::sqrt(total));
+          });
     return f;
 }
 
