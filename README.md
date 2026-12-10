@@ -23,16 +23,15 @@ is rebuilt for Linux (an AppImage), Windows and macOS. The macOS app isn't
 signed: open it with a right click and Open the first time.
 
 On Debian and Ubuntu, Reckon can come from its APT repository instead,
-which brings its own Qt:
+which brings its own Qt. Its `stable` channel follows releases and is
+empty until the first one, so until then put `nightly` in its place
+below, which follows the nightly builds:
 
 ```bash
 sudo curl -fsSLo /usr/share/keyrings/reckon-archive-keyring.asc https://iam-peter.github.io/reckon/key.asc
 echo "deb [signed-by=/usr/share/keyrings/reckon-archive-keyring.asc] https://iam-peter.github.io/reckon/apt stable main" | sudo tee /etc/apt/sources.list.d/reckon.list
 sudo apt update && sudo apt install reckon
 ```
-
-The `stable` channel follows releases and is empty until the first one;
-put `nightly` in its place for the nightly builds.
 
 ## Using it
 
@@ -66,13 +65,13 @@ using each.
 | Keys | Does |
 | --- | --- |
 | Enter | Evaluate the expression line |
-| Up, Down | Earlier expressions |
-| Escape | Clear the line, or leave an edit |
+| Up, Down | Earlier expressions, or the completions while they show |
+| Escape | Close the completions, clear the line, or leave an edit |
 | Ctrl+L, Ctrl+G, Ctrl+J | Calculator, Graph or Script tab |
 | Ctrl+P, Ctrl+K | Show or hide the side panel, the keypad |
 | Ctrl+1 … Ctrl+5 | Variables, functions, constants, history, your functions |
-| Ctrl+R, Ctrl+E | Copy the last result, the last expression |
-| Ctrl+Enter | Run the script |
+| Ctrl+R, Ctrl+E | Copy `ans`, the last entry's expression |
+| Ctrl+Enter | Run the script, in the script editor |
 | Ctrl+N, Ctrl+O, Ctrl+S | New, open and save a session |
 
 ### A live history
@@ -90,8 +89,9 @@ copying a number, and `f(x) = x * k` reads `k` whenever it runs.
   are. After `x = 1`, `y = x * 2`, then `x = 5`, `y` is 10; the first
   entry is dimmed with a note saying where `x` is defined now. An entry
   may use a name that only a later entry defines.
-- `ans` is the nearest result above the entry, skipping definitions and
-  errors, so editing that entry updates the one below.
+- `ans` is the nearest result above the entry, skipping function
+  definitions and errors, so editing that entry updates the one below.
+  A variable assignment such as `x = 7` is a result too.
 - Names that depend on themselves are a binding loop, an error on every
   entry in the loop: `x = x + 1` says `x depends on itself`. Assignments
   only go at the start of an entry, where they bind; `1 + (y = 2)` is an
@@ -204,10 +204,12 @@ ctest --test-dir build --output-on-failure
 ./build/bin/reckon
 ```
 
-The app and the tests are built into `build/bin`. `cmake --install build`
-also installs a desktop file and the icon. `tst_ui` saves screenshots of
-the window, the ones in `docs/screenshots`, when `RECKON_SCREENSHOT_DIR`
-is set.
+The app and the tests are built into `build/bin`, or into
+`build/bin/Release` with a multi-config generator such as Visual
+Studio's. `cmake --install build` also installs a desktop file and the
+icon. `tst_ui` saves screenshots of the window when
+`RECKON_SCREENSHOT_DIR` is set, among them the ones in
+`docs/screenshots`.
 
 ## Releases
 
@@ -215,7 +217,8 @@ The nightly workflow builds and tests every night with new commits, or
 whenever it is run by hand, and replaces the nightly release and the
 APT repository's nightly channel. Running the Promote Release workflow
 with a version number, such as 1.2.0, turns the current nightly into the
-release v1.2.0 with the same downloads, and fills the stable channel.
+release v1.2.0 with the nightly's builds, the Debian package repacked
+with the release's version, and fills the stable channel.
 
 ## Layout
 

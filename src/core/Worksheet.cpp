@@ -320,8 +320,9 @@ void Worksheet::ensureEvaluated(int index, int position)
     throw CalcError{message, position};
 }
 
-// `ans`: the nearest result above the entry asking, skipping definitions
-// and errors, or above the end of the history when no entry asks.
+// `ans`: the nearest result above the entry asking, skipping function
+// definitions and errors, or above the end of the history when no entry
+// asks. Variable assignments are results.
 Number Worksheet::answer(int position)
 {
     const int start = m_stack.isEmpty() ? size() - 1 : m_stack.last() - 1;
