@@ -27,9 +27,20 @@ struct FunctionInfo
     // then the other arguments. minArgs and maxArgs count the function.
     std::function<Value(const std::function<Number(Number)> &, const QList<Value> &, const Environment &)>
         callWithFunction;
+    // ode45(@(t, y) -y, [0 1], 1), fsolve(@(v) …, [1; 1]): a function of
+    // values, any number of them, then the other arguments; the first
+    // `count` outputs, for [t, y] = ode45(…).
+    using ValueFunction = std::function<Value(const QList<Value> &)>;
+    std::function<QList<Value>(const ValueFunction &, const QList<Value> &, int count, const Environment &)>
+        callWithValues;
     // Statistics such as sum and max: a matrix column by column, as
     // MATLAB has them, or along a dimension, sum(A, 2), max(A, [], 2).
     bool alongColumns = false;
+    // Text, cells and dates as well as numbers, which every other
+    // function refuses.
+    bool anyKind = false;
+    // Takes a function first, as integral and ode45 do.
+    bool takesFunction() const { return bool(callWithFunction) || bool(callWithValues); }
     // For [a, b] = f(...): the first `count` outputs, up to maxOutputs.
     int maxOutputs = 1;
     std::function<QList<Value>(const QList<Value> &, int count, const Environment &)> callMultiple;
@@ -39,6 +50,13 @@ struct FunctionInfo
 };
 
 const QList<FunctionInfo> &builtinFunctions();
+
+// The functions of text, dates and algebra (TextFunctions.cpp), added to
+// the others.
+void addTextFunctions(QList<FunctionInfo> &functions);
+// What a function of numbers makes of text or a cell, length("abc") or
+// diff("x^2"); nothing where it makes nothing of them.
+std::optional<Value> callOnKinds(const QString &name, const QList<Value> &arguments, const Environment &env);
 
 // What a statistic makes of a matrix, column by column, or along the
 // dimension given; nothing where its arguments are values to take all

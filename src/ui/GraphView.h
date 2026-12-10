@@ -7,6 +7,7 @@
 
 #include <QColor>
 #include <QImage>
+#include <QRegion>
 #include <QFont>
 #include <QPointer>
 #include <QQuickPaintedItem>
@@ -58,6 +59,9 @@ class GraphView : public QQuickPaintedItem
     Q_PROPERTY(qreal azimuth READ azimuth NOTIFY rangeChanged)
     Q_PROPERTY(qreal elevation READ elevation NOTIFY rangeChanged)
     Q_PROPERTY(bool showGrid MEMBER m_showGrid NOTIFY styleChanged)
+    // Zeros, maxima and minima of y = f(x) curves and where they cross,
+    // marked in the view.
+    Q_PROPERTY(bool showPoints MEMBER m_showPoints NOTIFY styleChanged)
     Q_PROPERTY(QColor backgroundColor MEMBER m_backgroundColor NOTIFY styleChanged)
     Q_PROPERTY(QColor gridColor MEMBER m_gridColor NOTIFY styleChanged)
     Q_PROPERTY(QColor axisColor MEMBER m_axisColor NOTIFY styleChanged)
@@ -123,8 +127,17 @@ public:
     // with "columns", the curves' indexes, "rows", each x and its values
     // as text to six digits, and "error".
     Q_INVOKABLE QVariantMap table(const QString &start, const QString &step, int count) const;
+    // The same table as text, a row a line: tabs between the values to
+    // paste into a spreadsheet, or commas for a CSV file, with all the
+    // digits a double has.
+    Q_INVOKABLE QString tableText(const QString &start, const QString &step, int count,
+                                  const QString &separator) const;
+    // Writes it as CSV; the error, or nothing when it worked.
+    Q_INVOKABLE QString saveTable(const QUrl &file, const QString &start, const QString &step, int count) const;
 
     void paint(QPainter *painter) override;
+    // The marked points as {kind, x, y}, for tests and the like.
+    Q_INVOKABLE QVariantList points() const;
 
 signals:
     void calculatorChanged();
@@ -154,6 +167,7 @@ private:
     {
         Axes::Kind kind = Axes::Kind::Line;
         QString expression;
+        QString text; // as typed: x^2 + y^2 = 4
         ExprPtr expr;
         QString error;
         // A series of data instead of an expression.
@@ -162,6 +176,13 @@ private:
         // Where an expression is drawn; NaN for all of the view.
         qreal from = None;
         qreal to = None;
+        // A parametric or polar curve's x(t) and y(t), or r(θ), the names
+        // they take and how far the parameter goes.
+        QList<ExprPtr> parts;
+        QStringList partTexts;
+        QStringList parameters;
+        qreal parameterFrom = None;
+        qreal parameterTo = None;
         QColor color;
         Qt::PenStyle pen = Qt::SolidLine;
         qreal width = 2;
@@ -212,6 +233,15 @@ private:
         mutable QList<QPolygonF> implicitLines;
         mutable QRectF implicitView;
         mutable QSize implicitSize;
+        // A region: where the condition holds, shaded, and its edges,
+        // implicit curves, dashed where the edge is left out.
+        ExprPtr region;
+        std::vector<Curve> edges;
+        mutable QImage regionImage;
+        // Where it is shaded, a little wider: its edges show only there.
+        mutable QRegion regionClip;
+        mutable QRectF regionView;
+        mutable QSize regionSize;
     };
 
     // Of a parametric or polar curve: from where to where t or θ goes,
@@ -219,6 +249,8 @@ private:
     void sampleParameter(Curve &curve, const CurveShape &shape, const QVariantMap &map);
     // An implicit curve's lines in the current view.
     const QList<QPolygonF> &implicitLines(const Curve &curve) const;
+    // A region's shade over the current view.
+    const QImage &regionImage(const Curve &curve) const;
 
     void compile();
     // After the axes changed: their series, scales and the view.
@@ -241,7 +273,25 @@ private:
     qreal toPixelY(qreal y) const;
     qreal fromPixelX(qreal px) const;
     qreal fromPixelY(qreal py) const;
-    Number sample(const Curve &curve, qreal x) const;
+    // In doubles for drawing, or exactly for the table.
+    qreal sample(const Curve &curve, const Number &x, bool exact = false) const;
+    // The values a table shows: the parameter, then a column of each
+    // curve, or two for x(t) and y(t), each cell with as many values as
+    // the curve has there, the ys of an implicit curve at one x.
+    struct TableData
+    {
+        QString error;
+        QString parameter;
+        QStringList titles;
+        QList<int> curves; // the curve of each column
+        QList<qreal> keys;
+        QList<QList<QList<qreal>>> cells; // row, column, values
+    };
+    TableData tableData(const QString &start, const QString &step, int count) const;
+    // The ys where an implicit curve crosses x, inside the view.
+    QList<qreal> implicitAt(const Curve &curve, qreal x) const;
+    // A parametric or polar curve's values at its parameter: x and y, or r.
+    QList<qreal> partsAt(const Curve &curve, const Number &t, bool exact = false) const;
     QColor ink(const QColor &color) const;
     void paintGrid(QPainter *painter);
     // `backed`: on a patch of the background, over what was drawn.
@@ -314,6 +364,21 @@ private:
     bool m_userView = false;
     bool m_syncQueued = false;
     bool m_showGrid = true;
+    bool m_showPoints = false;
+    // The marked points of the current view: "zero", "maximum", "minimum"
+    // or "intersection", where, and in what color.
+    struct SpecialPoint
+    {
+        QString kind;
+        QPointF at;
+        QColor color;
+    };
+    mutable QList<SpecialPoint> m_points;
+    mutable QRectF m_pointsView;
+    mutable QSize m_pointsSize;
+    mutable bool m_pointsValid = false;
+    const QList<SpecialPoint> &specialPoints() const;
+    void paintPoints(QPainter *painter);
     QColor m_backgroundColor = Qt::white;
     QColor m_gridColor = QColor(0xe2, 0xe2, 0xe2);
     QColor m_axisColor = QColor(0x40, 0x40, 0x40);

@@ -1,4 +1,5 @@
 #include "core/Calculator.h"
+#include "core/CurrencyRates.h"
 #include "core/Figure.h"
 #include "core/ScriptEngine.h"
 #include "core/ScriptLibrary.h"
@@ -466,7 +467,7 @@ private slots:
         calc.evaluate(u"sin(pi / 2)"_s);
         QCOMPARE(resultAt(calc, 6), u"1"_s);
         calc.setAngleUnit(Calculator::Degrees);
-        QCOMPARE(resultAt(calc, 6), u"0.0274121335920443"_s);
+        QCOMPARE(resultAt(calc, 6), u"0.027412133592044293517788488196452604501785152527218"_s);
     }
 
     void clearingTheHistoryKeepsWhatItDefined()
@@ -514,8 +515,8 @@ private slots:
         QStringList texts;
         for (const QVariant &item : list)
             texts.append(item.toMap().value(u"text"_s).toString());
-        QCOMPARE(texts, (QStringList{u"sigma"_s, u"sign(x)"_s, u"sin(x)"_s, u"sinh(x)"_s, u"size(A [, dim])"_s}));
-        QCOMPARE(list[2].toMap().value(u"insert"_s).toString(), u"sin("_s);
+        QCOMPARE(texts, (QStringList{u"sigma"_s, u"sign(x)"_s, u"simplify(\"expression\")"_s, u"sin(x)"_s, u"sinh(x)"_s, u"size(A [, dim])"_s}));
+        QCOMPARE(list[3].toMap().value(u"insert"_s).toString(), u"sin("_s);
     }
 
     void sessionRoundTrip()
@@ -715,7 +716,7 @@ private slots:
         QCOMPARE(ax()->series()[1].points[1], QPointF(2, 4));
         // Typed arrays, and null for a gap.
         QVERIFY(run(u"plot(new Float64Array([1, 2, 3]), [1, null, 3])"_s));
-        QVERIFY(std::isnan(ax()->series()[0].points[1].y()));
+        QVERIFY(num::isnan(ax()->series()[0].points[1].y()));
 
         // Without hold each plot replaces the last, with it they add up.
         QVERIFY(run(u"title('t'); plot([1, 2]); plot([3, 4])"_s));
@@ -745,7 +746,7 @@ private slots:
         QCOMPARE(ax()->series()[1].lineStyle, u"--"_s);
         QCOMPARE(ax()->limits()[0], 0.0);
         QCOMPARE(ax()->limits()[2], -1.0);
-        QVERIFY(std::isnan(ax()->limits()[3]));
+        QVERIFY(num::isnan(ax()->limits()[3]));
         QVERIFY(ax()->equal());
         QVERIFY(run(u"plot([1, 2]); legend(); xlim([1, 5]); ylim('auto')"_s));
         QCOMPARE(ax()->labelOf(0), u"data1"_s);
@@ -908,11 +909,11 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(run(u"polarplot([0, Math.PI / 2], [1, 2])"_s));
         QVERIFY(ax()->polar());
         QCOMPARE(ax()->series()[0].points[0], QPointF(1, 0));
-        QVERIFY(std::fabs(ax()->series()[0].points[1].x()) < 1e-12);
+        QVERIFY(num::fabs(ax()->series()[0].points[1].x()) < 1e-12);
         QCOMPARE(ax()->series()[0].points[1].y(), 2.0);
         QVERIFY(run(u"polarplot([1, 1, 1, 1, 1]); rlim([0, 3])"_s));
         QCOMPARE(ax()->rLimit(), 3.0);
-        QVERIFY(std::fabs(ax()->series()[0].points[4].x() - 1) < 1e-12);
+        QVERIFY(num::fabs(ax()->series()[0].points[4].x() - 1) < 1e-12);
         QVERIFY(fails(u"polarplot([1]); hold('on'); plot([1, 2])"_s));
         QVERIFY(fails(u"rlim([1, 3])"_s));
         QVERIFY(run(u"polarplot([1]); plot([1, 2])"_s));
@@ -975,7 +976,7 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
                 const QPointF &q = polygon[(k + 1) % polygon.size()];
                 sum += p.x() * q.y() - q.x() * p.y();
             }
-            return std::fabs(sum) / 2;
+            return num::fabs(sum) / 2;
         };
 
         // MATLAB's helpers for grids.
@@ -997,18 +998,18 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         const QPolygonF circle = ax()->series()[0].lines[0].shapes[0];
         QCOMPARE(circle.first(), circle.last());
         for (const QPointF &p : circle)
-            QVERIFY2(std::fabs(std::hypot(p.x(), p.y()) - 1) < 0.05, qPrintable(u"%1, %2"_s.arg(p.x()).arg(p.y())));
-        QVERIFY(std::fabs(area(circle) - M_PI) < 0.1);
+            QVERIFY2(num::fabs(num::hypot(p.x(), p.y()) - 1) < 0.05, qPrintable(u"%1, %2"_s.arg(p.x()).arg(p.y())));
+        QVERIFY(num::fabs(area(circle) - M_PI) < 0.1);
         QVERIFY(ax()->tight());
         QCOMPARE(ax()->series()[0].extent, QRectF(-2, -2, 4, 4));
         QCOMPARE(ax()->colorMin(), 0.0);
-        QCOMPARE(ax()->colorMax(), std::hypot(2.0, 2.0));
+        QCOMPARE(ax()->colorMax(), num::hypot(2.0, 2.0));
         QVERIFY(ax()->series()[0].color.isEmpty());
         // Levels: round ones by default, so many, or a step.
         QVERIFY(run(u"contour(peaks(30))"_s));
         QVERIFY(ax()->series()[0].lines.size() >= 5);
         for (const Axes::Shapes &level : ax()->series()[0].lines)
-            QCOMPARE(level.value, std::round(level.value));
+            QCOMPARE(level.value, num::round(level.value));
         QVERIFY(run(u"contour(peaks(30), 5, 'r--', 'ShowText', 'on', 'LineWidth', 2)"_s));
         QCOMPARE(ax()->series()[0].lines.size(), 5);
         QCOMPARE(ax()->series()[0].color, u"#ff0000"_s);
@@ -1017,7 +1018,7 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(ax()->series()[0].showText);
         QVERIFY(run(u"contour(peaks(30), 'LevelStep', 2)"_s));
         for (const Axes::Shapes &level : ax()->series()[0].lines)
-            QCOMPARE(std::fmod(level.value, 2.0), 0.0);
+            QCOMPARE(num::fmod(level.value, 2.0), 0.0);
 
         // contourf: bands that together cover the grid, black lines.
         QVERIFY(run(cone + u"contourf(v, v, Z, [0.5, 1, 1.5])"_s));
@@ -1031,7 +1032,7 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
             for (const QPolygonF &patch : band.shapes)
                 covered += area(patch);
         }
-        QVERIFY2(std::fabs(covered - 16) < 1e-9, qPrintable(QString::number(covered)));
+        QVERIFY2(num::fabs(covered - 16) < 1e-9, qPrintable(QString::number(covered)));
         QVERIFY(run(u"contourf(peaks(20), 'LineColor', 'none')"_s));
         QCOMPARE(ax()->series()[0].lineStyle, u"none"_s);
 
@@ -1227,6 +1228,8 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QCOMPARE(bits(u"-2"_s), QString(63, u'1') + u'0');
         QVERIFY(calc.bitField(u"-2"_s).value(u"negative"_s).toBool());
         QCOMPARE(bits(u"2^63"_s), u'1' + QString(63, u'0'));
+        QCOMPARE(bits(u"2^64 - 1"_s), QString(64, u'1'));
+        QCOMPARE(bits(u"2^53 + 1"_s), u"00000000001"_s + QString(52, u'0') + u'1');
         // Not a whole number, or too large, or not a number: no bits.
         QVERIFY(calc.bitField(u"0.5"_s).isEmpty());
         QVERIFY(calc.bitField(u"2^64"_s).isEmpty());
@@ -1243,7 +1246,32 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QCOMPARE(calc.bitsText(u'0' + QString(63, u'1'), true), u"9223372036854775807"_s);
         calc.setResultFormat(Calculator::Hexadecimal);
         QCOMPARE(calc.bitsText(QString(56, u'0') + u"11111111"_s, true), u"0xff"_s);
+        QCOMPARE(calc.bitsText(QString(64, u'1'), false), u"0xffffffffffffffff"_s);
         QVERIFY(calc.bitsText(u"2"_s, true).isEmpty());
+    }
+
+    void unitLists()
+    {
+        Calculator calc;
+        // A unit a row, found by any of its names.
+        NameListModel *units = calc.units();
+        units->setFilter(u"feet"_s);
+        QCOMPARE(units->count(), 1);
+        QCOMPARE(units->nameAt(0), u"ft"_s);
+        QCOMPARE(units->data(units->index(0), NameListModel::ValueRole).toString(), u"0.3048 m"_s);
+        units->setFilter(u"Celsius"_s);
+        QCOMPARE(units->data(units->index(0), NameListModel::ValueRole).toString(), u"x + 273.15 K"_s);
+        // And in completions, unless a variable has the name.
+        auto completes = [&calc](const QString &prefix, const QString &text) {
+            const QVariantList list = calc.completions(prefix);
+            return std::any_of(list.cbegin(), list.cend(), [&text](const QVariant &v) {
+                return v.toMap().value(u"text"_s) == text && v.toMap().value(u"detail"_s).toString().startsWith(u"Unit"_s);
+            });
+        };
+        QVERIFY(completes(u"kW"_s, u"kWh"_s));
+        QVERIFY(completes(u"°"_s, u"°C"_s));
+        calc.evaluate(u"kWh = 3"_s);
+        QVERIFY(!completes(u"kW"_s, u"kWh"_s));
     }
 
     void units()
@@ -1268,11 +1296,32 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QCOMPARE(shown(u"1 m + 20 cm"_s), u"1.2 m"_s);
         QCOMPARE(shown(u"(1 m + 20 cm) in cm"_s), u"120 cm"_s);
         QCOMPARE(shown(u"6 m / (2 m)"_s), u"3"_s);
+        // A number and its unit are one quantity.
+        QCOMPARE(shown(u"6 m / 2 m"_s), u"3"_s);
+        QCOMPARE(shown(u"100 km / 2 h in kmh"_s), u"50 kmh"_s);
+        QCOMPARE(shown(u"1 / 2 s"_s), u"0.5 Hz"_s);
+        QCOMPARE(shown(u"6 m^2 / 2 m"_s), u"3 m"_s);
+        // Temperatures on scales that start elsewhere.
+        QCOMPARE(shown(u"20 °C"_s), u"20 °C"_s);
+        QCOMPARE(shown(u"20 °C in K"_s), u"293.15 K"_s);
+        QCOMPARE(shown(u"300 K in °C"_s), u"26.85 °C"_s);
+        QCOMPARE(shown(u"98.6 °F in °C"_s), u"37 °C"_s);
+        QCOMPARE(shown(u"-40 degC in degF"_s), u"-40 degF"_s);
+        QCOMPARE(shown(u"30 °C - 20 °C"_s), u"10 K"_s);
+        QCOMPARE(shown(u"(20 m) °C"_s), u"20 m·K"_s);
+        // More functions that know what to do with units.
+        QCOMPARE(shown(u"gcd(6 m, 4 m)"_s), u"2 m"_s);
+        QCOMPARE(shown(u"7 m mod 2 m"_s), u"1 m"_s);
+        QCOMPARE(shown(u"atan2(1 m, 1 m)"_s).left(8), u"0.785398"_s);
+        QCOMPARE(shown(u"prod([2 3] m)"_s), u"6 m²"_s);
+        QCOMPARE(shown(u"det([2 0; 0 3] m)"_s), u"6 m²"_s);
+        QCOMPARE(shown(u"inv(2 s)"_s), u"0.5 Hz"_s);
+        QCOMPARE(shown(u"trapz([0 1 2] s, [0 2 4] m/s)"_s), u"4 m"_s);
         QCOMPARE(shown(u"[1 2 3] m in cm"_s), u"[100, 200, 300] cm"_s);
         QCOMPARE(shown(u"sum([1 m, 20 cm])"_s), u"1.2 m"_s);
         QCOMPARE(shown(u"2 h + 30 min in min"_s), u"150 min"_s);
         QCOMPARE(shown(u"1 lb in g"_s), u"453.59237 g"_s);
-        QCOMPARE(shown(u"1 atm in psi"_s), u"14.6959487755142 psi"_s);
+        QCOMPARE(shown(u"1 atm in psi"_s), u"14.695948775513448725503472157154729689217877000033 psi"_s);
         QCOMPARE(shown(u"3 m > 2 ft"_s), u"1"_s);
         // Wrong kinds of quantity are errors.
         QCOMPARE(shown(u"1 m + 1 s"_s), u"The units differ: m and s"_s);
@@ -1288,9 +1337,9 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         // Quantities in variables, and their elements.
         QCOMPARE(shown(u"d = [1 2 3] km"_s), u"[1000, 2000, 3000] m"_s);
         QCOMPARE(shown(u"d(2) in km"_s), u"2 km"_s);
-        QCOMPARE(shown(u"speed = 100 km / (2 h)"_s), u"13.8888888888889 m/s"_s);
+        QCOMPARE(shown(u"speed = 100 km / (2 h)"_s), u"13.888888888888888888888888888888888888888888888889 m/s"_s);
         QCOMPARE(shown(u"speed in kmh"_s), u"50 kmh"_s);
-        QCOMPARE(calc.preview(u"speed * 3 s"_s), u"41.6666666666667 m"_s);
+        QCOMPARE(calc.preview(u"speed * 3 s"_s), u"41.666666666666666666666666666666666666666666666667 m"_s);
     }
 
     void statementsAndAssignments()
@@ -1360,6 +1409,21 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(calc.evaluate(u"[r, c] = size(ones(2, 3))"_s));
         QCOMPARE(calc.preview(u"r"_s), u"2"_s);
         QCOMPARE(calc.preview(u"c"_s), u"3"_s);
+        // The history shows each of them, named, a matrix as a grid.
+        const auto outputs = [&calc]() {
+            return roleAt(calc, calc.history()->count() - 1, HistoryModel::OutputsRole).toList();
+        };
+        QCOMPARE(outputs().size(), 2);
+        QCOMPARE(outputs()[0].toMap().value(u"name"_s).toString(), u"r"_s);
+        QCOMPARE(outputs()[1].toMap().value(u"result"_s).toString(), u"3"_s);
+        QVERIFY(calc.evaluate(u"[V, D] = eig([2 0; 0 3])"_s));
+        QCOMPARE(outputs()[0].toMap().value(u"name"_s).toString(), u"V"_s);
+        QCOMPARE(outputs()[1].toMap().value(u"name"_s).toString(), u"D"_s);
+        QCOMPARE(outputs()[1].toMap().value(u"grid"_s).toList().size(), 2);
+        // In the base asked for, as results are.
+        calc.setResultFormat(Calculator::Hexadecimal);
+        QCOMPARE(outputs()[1].toMap().value(u"grid"_s).toList().value(1).toStringList().value(1), u"0x3"_s);
+        calc.setResultFormat(Calculator::General);
         QVERIFY(calc.evaluate(u"[m, i] = max([3, 9, 4])"_s));
         QCOMPARE(calc.preview(u"[m, i]"_s), u"[9, 2]"_s);
         QVERIFY(calc.evaluate(u"[~, j] = min([3, 9, 1])"_s));
@@ -1367,6 +1431,216 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(!calc.evaluate(u"[x1, x2] = sqrt(4)"_s));
         QCOMPARE(calc.error(), u"sqrt gives one value, not 2"_s);
         QVERIFY(!calc.evaluate(u"[x1, x2] = 1 + 2"_s));
+    }
+
+    void textCellsAndBlocks()
+    {
+        Calculator calc;
+        // Text, joined by + and in brackets, compared, picked from.
+        QVERIFY(calc.evaluate(u"name = \"reckon\""_s));
+        QCOMPARE(resultAt(calc, 0), u"\"reckon\""_s);
+        QVERIFY(calc.evaluate(u"\"Hi, \" + name + \"!\""_s));
+        QCOMPARE(calc.ans(), u"\"Hi, reckon!\""_s);
+        QVERIFY(calc.evaluate(u"[\"x = \" 2.5]"_s));
+        QCOMPARE(calc.ans(), u"\"x = 2.5\""_s);
+        QVERIFY(calc.evaluate(u"name(1:3)"_s));
+        QCOMPARE(calc.ans(), u"\"rec\""_s);
+        QVERIFY(calc.evaluate(u"name == \"reckon\""_s));
+        QCOMPARE(calc.ans(), u"1"_s);
+        QVERIFY(calc.evaluate(u"\"say \"\"hi\"\"\""_s));
+        QCOMPARE(calc.ans(), u"\"say \"\"hi\"\"\""_s);
+        QVERIFY(!calc.evaluate(u"sin(name)"_s));
+        QCOMPARE(calc.error(), u"sin needs numbers, not text"_s);
+        QVERIFY(!calc.evaluate(u"-name"_s));
+        QCOMPARE(calc.error(), u"- needs a number, not text"_s);
+        QVERIFY(!calc.evaluate(u"name * 2"_s));
+        QCOMPARE(calc.error(), u"text * a number makes no sense"_s);
+
+        // Cells hold values of any kind.
+        QVERIFY(calc.evaluate(u"c = {1, \"two\", [3 4]}"_s));
+        QCOMPARE(calc.ans(), u"{1, \"two\", [3, 4]}"_s);
+        QVERIFY(calc.evaluate(u"c{2}"_s));
+        QCOMPARE(calc.ans(), u"\"two\""_s);
+        QVERIFY(calc.evaluate(u"c(2:3)"_s));
+        QCOMPARE(calc.ans(), u"{\"two\", [3, 4]}"_s);
+        QVERIFY(calc.evaluate(u"[c, {5}]"_s));
+        QCOMPARE(calc.ans(), u"{1, \"two\", [3, 4], 5}"_s);
+
+        // Blocks: for, while, if, which give each name they assign.
+        QVERIFY(calc.evaluate(u"s = 0"_s));
+        QVERIFY(calc.evaluate(u"for k = 1:4, s = s + k; end"_s));
+        QCOMPARE(calc.preview(u"s"_s), u"10"_s);
+        QCOMPARE(calc.preview(u"k"_s), u"4"_s);
+        QVERIFY(calc.evaluate(u"n = 27; steps = 0; while n != 1, if n mod 2 == 0, n = n / 2; else n = 3n + 1; end, steps = steps + 1; end"_s));
+        QCOMPARE(calc.preview(u"steps"_s), u"111"_s);
+        QVERIFY(calc.evaluate(u"for k = 1:5, v(k) = k^2; end"_s));
+        QCOMPARE(calc.preview(u"v"_s), u"[1, 4, 9, 16, 25]"_s);
+        QVERIFY(calc.evaluate(u"for k = 1:10, if k > 3, break, end, last = k; end"_s));
+        QCOMPARE(calc.preview(u"last"_s), u"3"_s);
+        QVERIFY(calc.evaluate(u"if 2 > 1, \"yes\", else \"no\", end"_s));
+        QCOMPARE(calc.ans(), u"\"yes\""_s);
+        // They follow what they read, as other entries do.
+        QVERIFY(calc.evaluate(u"s = 100"_s));
+        QCOMPARE(calc.preview(u"s"_s), u"100"_s);
+        QVERIFY(!calc.evaluate(u"while 1, end"_s));
+        QVERIFY(calc.error().contains(u"million"_s));
+        QVERIFY(!calc.evaluate(u"for k = 1:3, s = k"_s));
+    }
+
+    void algebraOnText()
+    {
+        Calculator calc;
+        const auto ans = [&calc](const QString &text) {
+            if (!calc.evaluate(text))
+                return u"error: "_s + calc.error();
+            return calc.ans();
+        };
+        // Derivatives, simplified, with exact fractions.
+        QCOMPARE(ans(u"diff(\"x^2 sin(x)\")"_s), u"\"x^2 cos(x) + 2 x sin(x)\""_s);
+        QCOMPARE(ans(u"diff(\"x^3\", 2)"_s), u"\"6 x\""_s);
+        QCOMPARE(ans(u"diff(\"a t^2 + b t\", \"t\")"_s), u"\"2 a t + b\""_s);
+        QCOMPARE(ans(u"diff(\"sqrt(x)\")"_s), u"\"1/(2 sqrt(x))\""_s);
+        QCOMPARE(ans(u"diff(\"ln(x^2 + 1)\")"_s), u"\"2 x/(x^2 + 1)\""_s);
+        QCOMPARE(ans(u"diff(\"exp(2x)\")"_s), u"\"2 exp(2 x)\""_s);
+        QCOMPARE(ans(u"diff(\"x/3\")"_s), u"\"1/3\""_s);
+        QVERIFY(calc.evaluate(u"f(x) = x^3 - x"_s));
+        QCOMPARE(ans(u"diff(\"f(x)\")"_s), u"\"3 x^2 - 1\""_s);
+        QCOMPARE(ans(u"diff([1 4 9])"_s), u"[3, 5]"_s);
+        QCOMPARE(ans(u"diff(\"gamma(x)\")"_s), u"error: diff does not know the derivative of gamma"_s);
+        // Simplified and multiplied out.
+        QCOMPARE(ans(u"simplify(\"x + x/2 - 0.5 x\")"_s), u"\"x\""_s);
+        QCOMPARE(ans(u"simplify(\"(x + 1)^2 - x^2\")"_s), u"\"2 x + 1\""_s);
+        QCOMPARE(ans(u"simplify(\"sqrt(8) / 2\")"_s), u"\"sqrt(2)\""_s);
+        QCOMPARE(ans(u"expand(\"(x + 1)^3\")"_s), u"\"x^3 + 3 x^2 + 3 x + 1\""_s);
+        // Solved: numbers where only numbers are left.
+        QCOMPARE(ans(u"r = solve(\"x^2 = 2\")"_s), u"[-1.4142135623731, 1.4142135623731]"_s);
+        QCOMPARE(ans(u"r(2)^2"_s), u"2"_s);
+        QCOMPARE(ans(u"solve(\"x^2 - 5x + 6\")"_s), u"[2, 3]"_s);
+        QCOMPARE(ans(u"solve(\"x^3 - 6x^2 + 11x - 6 = 0\")"_s), u"[1, 2, 3]"_s);
+        QCOMPARE(ans(u"solve(\"2^x = 8\")"_s), u"3"_s);
+        QCOMPARE(ans(u"solve(\"a x + b = 0\", \"x\")"_s), u"\"-b/a\""_s);
+        QCOMPARE(ans(u"solve(\"x^2 + 1 = 0\")"_s), u"error: The equation has no real solution"_s);
+        QVERIFY(ans(u"solve(\"cos(x) = x\")"_s).startsWith(u"0.739085133215160641655312087673873404013411758900"_s));
+        QCOMPARE(ans(u"solve(\"x^5 - x - 1\")"_s).left(12), u"1.1673039782"_s);
+    }
+
+    void currencies()
+    {
+        Calculator calc;
+        const auto ans = [&calc](const QString &text) {
+            if (!calc.evaluate(text))
+                return u"error: "_s + calc.error();
+            return calc.ans();
+        };
+        // Off, a currency says where to turn the rates on, and nothing
+        // goes online.
+        QVERIFY(!calc.currencyRates());
+        QCOMPARE(ans(u"10 USD"_s),
+                 u"error: Currencies need the exchange rates: turn them on under Settings › Currency Rates"_s);
+        QVERIFY(calc.evaluate(u"price = 20 GBP"_s) == false);
+
+        const QByteArray xml = "<?xml version='1.0' encoding='UTF-8'?>"
+                               "<gesmes:Envelope xmlns:gesmes='http://www.gesmes.org/xml/2002-08-01'"
+                               " xmlns='http://www.ecb.int/vocabulary/2002-08-01/eurofxref'>"
+                               "<gesmes:subject>Reference rates</gesmes:subject>"
+                               "<Cube><Cube time='2026-12-09'>"
+                               "<Cube currency='USD' rate='1.25'/>"
+                               "<Cube currency='JPY' rate='160.5'/>"
+                               "<Cube currency='GBP' rate='0.8'/>"
+                               "</Cube></Cube></gesmes:Envelope>";
+        const auto table = CurrencyRates::parse(xml);
+        QVERIFY(table);
+        QCOMPARE(table->date, QDate(2026, 12, 9));
+        QCOMPARE(table->perEuro.size(), 3);
+        QVERIFY(!CurrencyRates::parse("<html>Not here</html>"));
+
+        // With rates, entries made before follow.
+        QVERIFY(calc.rates()->load(xml));
+        QCOMPARE(calc.currencyStatus().left(9), u"Rates of "_s);
+        QCOMPARE(ans(u"price"_s), u"25 EUR"_s);
+        QCOMPARE(ans(u"10 USD in EUR"_s), u"8 EUR"_s);
+        QCOMPARE(ans(u"10 EUR in USD"_s), u"12.5 USD"_s);
+        QCOMPARE(ans(u"100 GBP in USD"_s), u"156.25 USD"_s);
+        QCOMPARE(ans(u"3 USD/kg * 2 kg in USD"_s), u"6 USD"_s);
+        QCOMPARE(ans(u"10 CHF"_s), u"error: The ECB has no rate for CHF today"_s);
+        QCOMPARE(ans(u"1 USD + 1 m"_s).left(6), u"error:"_s);
+        setCurrencyProblem(u"Currencies need the exchange rates: turn them on under Settings › Currency Rates"_s);
+    }
+
+    void derivativesOdesAndSystems()
+    {
+        Calculator calc;
+        const auto ans = [&calc](const QString &text) {
+            if (!calc.evaluate(text))
+                return u"error: "_s + calc.error();
+            return calc.ans();
+        };
+        // Derivatives to many digits.
+        QCOMPARE(ans(u"derivative(@(x) x^3, 2)"_s), u"12"_s);
+        QCOMPARE(ans(u"derivative(@(x) x^3, 2, 2)"_s), u"12"_s);
+        QVERIFY(ans(u"derivative(sin, 1)"_s).startsWith(u"0.54030230586813971740093660744297660373231"_s));
+        QCOMPARE(ans(u"derivative(@(x) exp(x), [0 1])"_s), u"[1, 2.71828182845905]"_s);
+        QVERIFY(calc.evaluate(u"g(x) = x^2 sin(x)"_s));
+        QVERIFY(ans(u"derivative(g, pi)"_s).startsWith(u"-9.869604401089358618834490999876151135313"_s));
+
+        // y' = -y from 1: e^-t.
+        QVERIFY(calc.evaluate(u"[t, y] = ode45(@(t, y) -y, [0 1], 1)"_s));
+        QCOMPARE(calc.preview(u"t(end)"_s), u"1"_s);
+        QVERIFY(calc.preview(u"y(end)"_s).startsWith(u"0.36787944117"_s));
+        // At the times asked for, and a system: a harmonic oscillator.
+        QVERIFY(calc.evaluate(u"[t, y] = ode45(@(t, y) [y(2); -y(1)], [0, pi/2, pi], [0; 1])"_s));
+        QCOMPARE(calc.preview(u"size(y)"_s), u"[3, 2]"_s);
+        QVERIFY(calc.preview(u"abs(y(2, 1) - 1) < 1e-8"_s) == u"1"_s);
+        QVERIFY(calc.preview(u"abs(y(3, 1)) < 1e-8"_s) == u"1"_s);
+        QCOMPARE(ans(u"ode45(@(t, y) [1 2], [0 1], 1)"_s), u"error: ode45 needs the function to give 1 numbers, not 2"_s);
+
+        // Systems of equations.
+        QVERIFY(calc.evaluate(u"v = fsolve(@(v) [v(1)^2 + v(2)^2 - 4; v(1) - v(2)], [1; 1])"_s));
+        QVERIFY(calc.preview(u"v(1)"_s).startsWith(u"1.414213562373095048801688724209698078569"_s));
+        QCOMPARE(ans(u"fsolve(@(x) x^3 - 8, 1)"_s), u"2"_s);
+        QCOMPARE(ans(u"fsolve(@(x) x^2 + 1, 1)"_s).left(13), u"error: fsolve"_s);
+        QCOMPARE(ans(u"integral(@(x, y) x, 0, 1)"_s), u"error: integral needs a function of one variable: @(x) …"_s);
+    }
+
+    void textAndDateFunctions()
+    {
+        Calculator calc;
+        const auto ans = [&calc](const QString &text) {
+            if (!calc.evaluate(text))
+                return u"error: "_s + calc.error();
+            return calc.ans();
+        };
+        QCOMPARE(ans(u"upper(\"abc\")"_s), u"\"ABC\""_s);
+        QCOMPARE(ans(u"length(\"abcd\")"_s), u"4"_s);
+        QCOMPARE(ans(u"numel({1, 2, 3})"_s), u"3"_s);
+        QCOMPARE(ans(u"strsplit(\"a b  c\")"_s), u"{\"a\", \"b\", \"c\"}"_s);
+        QCOMPARE(ans(u"strjoin({\"a\", \"b\"}, \"-\")"_s), u"\"a-b\""_s);
+        QCOMPARE(ans(u"strrep(\"1,5\", \",\", \".\")"_s), u"\"1.5\""_s);
+        QCOMPARE(ans(u"str2double(\"2.5\") * 2"_s), u"5"_s);
+        QCOMPARE(ans(u"strfind(\"abcabc\", \"bc\")"_s), u"[2, 5]"_s);
+        QCOMPARE(ans(u"sprintf(\"%.2f m and %d\", pi, 7)"_s), u"\"3.14 m and 7\""_s);
+        QCOMPARE(ans(u"sprintf(\"%d,\", [1 2 3])"_s), u"\"1,2,3,\""_s);
+        QCOMPARE(ans(u"sprintf(\"%5.1f|%-4d|\", 2.25, 3)"_s), u"\"  2.3|3   |\""_s);
+        QCOMPARE(ans(u"regexprep(\"2026-12-10\", \"(\\d+)-(\\d+)-(\\d+)\", \"$3.$2.$1\")"_s), u"\"10.12.2026\""_s);
+        QCOMPARE(ans(u"string(2/3)"_s), u"\"0.666666666666667\""_s);
+        QCOMPARE(ans(u"num2str(pi, 4)"_s), u"\"3.142\""_s);
+
+        // Dates: told apart, moved by times and days, taken apart.
+        QCOMPARE(ans(u"d = date(2026, 12, 24)"_s), u"2026-12-24"_s);
+        QCOMPARE(ans(u"date(\"2026-12-24 18:30\")"_s), u"2026-12-24 18:30:00"_s);
+        QCOMPARE(ans(u"d + 7"_s), u"2026-12-31"_s);
+        QCOMPARE(ans(u"d + 36 h"_s), u"2026-12-25 12:00:00"_s);
+        QCOMPARE(ans(u"date(2027, 1, 1) - d"_s), u"8 d"_s);
+        QCOMPARE(ans(u"(date(2027, 1, 1) - d) in h"_s), u"192 h"_s);
+        QCOMPARE(ans(u"weekday(d)"_s), u"5"_s);
+        QCOMPARE(ans(u"[year(d), month(d), day(d)]"_s), u"[2026, 12, 24]"_s);
+        QCOMPARE(ans(u"datestr(d, \"dd.MM.yyyy\")"_s), u"\"24.12.2026\""_s);
+        QCOMPARE(ans(u"date(2027, 1, 1) > d"_s), u"1"_s);
+        QVERIFY(ans(u"now - today"_s).endsWith(u" d"_s));
+        QCOMPARE(ans(u"date(2026, 2, 30)"_s), u"error: There is no day 2026-2-30"_s);
+        QCOMPARE(ans(u"d * 2"_s), u"error: a date * a number makes no sense"_s);
+        // A date saved reads back.
+        QCOMPARE(calc.history()->data(calc.history()->index(0), HistoryModel::ValueRole).isValid(), true);
     }
 
     void vectorsInTheCalculator()
@@ -1417,8 +1691,12 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY2(script->output().contains(u"true 0 0.5 1\n6 3 [1, 0.5]\n"_s), qPrintable(script->output()));
         QCOMPARE(script->figure()->current()->series().first().points.size(), 5);
         script->clearOutput();
-        QVERIFY(!script->run(u"calc.set('z', ['a'])"_s));
-        QVERIFY(script->output().contains(u"A vector holds numbers only"_s));
+        // Text from a script is text, and an array with it a cell.
+        QVERIFY(script->run(u"calc.set('z', ['a', 1])"_s));
+        QCOMPARE(calc.preview(u"z"_s), u"{\"a\", 1}"_s);
+        QVERIFY(script->run(u"calc.set('z', 'abc')"_s));
+        QCOMPARE(calc.preview(u"z"_s), u"\"abc\""_s);
+        QVERIFY(!script->run(u"calc.set('z', [[1, 2], [3]])"_s));
         // A function a script defined goes over the elements.
         QVERIFY(script->run(u"calc.define('twice', x => 2 * x)"_s));
         QVERIFY(calc.evaluate(u"twice(1:3)"_s));

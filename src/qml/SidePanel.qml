@@ -7,7 +7,7 @@ import Reckon
 import Reckon.Core
 
 // The lists at the side, one tab each: variables, functions, constants,
-// the history and the user's functions.
+// units, the history and the user's functions.
 ColumnLayout {
     id: panel
 
@@ -44,6 +44,7 @@ ColumnLayout {
         Tab { iconName: "variable"; tip: qsTr("Variables") }
         Tab { iconName: "square-function"; tip: qsTr("Functions") }
         Tab { iconName: "book-open"; tip: qsTr("Constants") }
+        Tab { iconName: "ruler"; tip: qsTr("Units") }
         Tab { iconName: "history"; tip: qsTr("History") }
         Tab { iconName: "braces"; tip: qsTr("User functions") }
     }
@@ -80,6 +81,13 @@ ColumnLayout {
             monoFont: panel.monoFont
             uiFont: panel.uiFont
             placeholder: qsTr("Search constants")
+            onInsertRequested: text => panel.insertRequested(text)
+        }
+        NameList {
+            model: panel.calculator.units
+            monoFont: panel.monoFont
+            uiFont: panel.uiFont
+            placeholder: qsTr("Search units")
             onInsertRequested: text => panel.insertRequested(text)
         }
         HistoryPanel {

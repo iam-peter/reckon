@@ -8,10 +8,12 @@ A calculator in the spirit of [SpeedCrunch](https://www.speedcrunch.org/),
 written with Qt Quick: you type expressions, they go into a history with
 their results, and variables and your own functions stay around. The
 history is live, like QML bindings: change an entry and everything that
-depends on it follows. On top of what SpeedCrunch does, Reckon converts
-units, plots curves the way the old macOS Grapher did, `y = f(x)` as
-well as parametric, polar and implicit ones, computes with vectors and
-matrices and draws them the way GeoGebra does, and runs
+depends on it follows. Numbers have 50 significant digits, as in
+SpeedCrunch. On top of what SpeedCrunch does, Reckon converts units and
+currencies, plots curves the way the old macOS Grapher did, `y = f(x)`
+as well as parametric, polar and implicit ones and shaded regions,
+computes with vectors and matrices and draws them the way GeoGebra
+does, takes derivatives and solves equations symbolically, and runs
 JavaScript against the calculator, so a few lines of script can define
 functions, fill variables and plot data the way MATLAB does.
 
@@ -170,12 +172,44 @@ copying a number, and `f(x) = x * k` reads `k` whenever it runs.
 - Several results at once, for the functions that give them:
   `[V, D] = eig(A)`, `[m, i] = max(v)`, `[r, c] = size(A)`,
   `[U, S, V] = svd(A)`, `[Q, R] = qr(A)`, `[L, U, P] = lu(A)`,
-  `[s, i] = sort(v)`. `~` skips one: `[~, i] = min(v)`.
+  `[s, i] = sort(v)`. `~` skips one: `[~, i] = min(v)`. The history
+  shows each result under its name.
 - Calculus and polynomials: `integral(f, a, b)`, `fzero(f, x0)` (or
-  between the two values of `[a, b]`), `polyfit(x, y, n)`,
+  between the two values of `[a, b]`), `derivative(f, x)` and
+  `derivative(f, x, n)` for the n-th, `polyfit(x, y, n)`,
   `polyval(p, x)`, `roots(p)`, `interp1(x, y, xi)` and `trapz`. A
   function goes in by name, `integral(sin, 0, pi)`, as `@f`, or written
   out, `integral(@(x) x^2, 0, 1)`.
+- Differential equations and systems: `[t, y] = ode45(@(t, y) -y,
+  [0 1], 1)` solves `y' = f(t, y)` from `y0` by Dormand and Prince's
+  method, a step a row, or at the times given when there are more than
+  two; `y` may be a column for a system. `fsolve(@(v) [v(1)^2 + v(2)^2
+  - 4; v(1) - v(2)], [1; 1])` finds where a function of a vector is
+  zero, by Newton's method from the start given.
+- Symbolic algebra on expressions written as text:
+  `diff("x^2 sin(x)")` is `"x^2 cos(x) + 2 x sin(x)"`, `diff("x^3", 2)`
+  the second derivative, and `diff("a t^2 + b t", "t")` by another
+  variable. `simplify("(x + 1)^2 - x^2")` is `"2 x + 1"`, `expand`
+  multiplies out, and `solve("x^2 - 5x + 6")` gives `[2, 3]`, exact
+  where it can, by number otherwise (`solve("cos(x) = x")`), and as an
+  expression where other names are left: `solve("a x + b = 0", "x")` is
+  `"-b/a"`. Your own functions are written into the text.
+- Text in double quotes, `"two"` (`""` for a quote inside), joins with
+  `[a, b]` and compares with `==`; `string`, `num2str`, `str2double`,
+  `upper`, `lower`, `strtrim`, `strrep`, `strsplit`, `strjoin`,
+  `strcmp`, `contains`, `startsWith`, `endsWith`, `strfind`,
+  `regexprep` and `sprintf` work as in MATLAB. Cell arrays hold values
+  of any kind, `c = {1, "two", [3 4]}`, and `c{2}` picks one.
+- Blocks, as MATLAB writes them, on one line or several:
+  `for k = 1:5, v(k) = k^2; end`, `while n > 1, n = n / 2; end`,
+  `if x > 0, "positive", elseif x < 0, "negative", else "zero", end`,
+  with `break` and `continue`. What a block assigns becomes the entry's
+  results.
+- Dates: `date(2026, 12, 24)`, `date("2026-12-24 18:30")`, `now` and
+  `today`. Days or a time move them, `d + 7`, `d + 36 h`, and the
+  difference of two is a time, shown in days. `year`, `month`, `day`,
+  `hour`, `minute`, `second`, `weekday`, `posixtime` and
+  `datestr(d, "dd.MM.yyyy")` take them apart.
 - Units: a number followed by a unit is a quantity, `3 ft`, `90 km/h`,
   `9.81 m/s^2`, and `in` (or `->`) shows it in another unit of the same
   kind: `3 feet in meters` is 0.9144 meters, `2 h + 30 min in min` is
@@ -186,15 +220,28 @@ copying a number, and `f(x) = x * k` reads `k` whenever it runs.
   and the like keep or work out the unit. SI symbols with the common
   prefixes (`km`, `mg`, `kWh`, `MHz` …), their names (`meters`,
   `grams`), and imperial and other units (`inch`, `ft`, `mi`, `lb`,
-  `oz`, `gal`, `mph`, `psi`, `atm`, `hp`, `cal`, `eV` …) are known;
-  temperatures are kelvin only. A variable of the same name hides a
-  unit.
+  `oz`, `gal`, `mph`, `psi`, `atm`, `hp`, `cal`, `eV` …) are known.
+  `20 °C` (or `degC`, `celsius`) and `68 °F` are temperatures, kept in
+  kelvin, and `in °C` shows one on that scale. A unit binds to the
+  number before it, so `6 m / 2 m` is 3. A variable of the same name
+  hides a unit.
+- Currencies: `10 USD in EUR`, `100 GBP in USD`, `3 USD/kg * 2 kg`,
+  by the European Central Bank's daily reference rates for the euro and
+  the 30 currencies it lists. They are off until Settings → Currency
+  Rates turns them on, as that is the only thing that takes Reckon
+  online: once a day at most, it fetches
+  `eurofxref-daily.xml` from the ECB and keeps it for the rest of the
+  day and for when there is no network. Until then a currency is an
+  error saying where to turn them on.
 
 Results come out in the format and precision set in the Settings menu or
 the status bar: general, fixed, scientific, engineering, binary, octal or
 hexadecimal, with automatic or a fixed number of decimals, optionally with
-digits grouped in threes. Numbers are IEEE doubles, so there are 15
-significant digits to go by. Settings → Settings… also turns the result
+digits grouped in threes. Numbers are decimal with 50 significant
+digits, so `0.1 + 0.2` is exactly 0.3 and whole numbers are exact up to
+10^50, the bit field's 64 bits included; vector and matrix elements
+show 15 of them. Graphs, which need speed rather than digits, sample
+in doubles. Settings → Settings… also turns the result
 while typing, the completion and the coloring on or off, picks the
 fonts, and decides whether the last session comes back at startup.
 
@@ -221,17 +268,27 @@ is written:
 | `cos(3t), sin(2t)`, or in parentheses | x and y of a parameter t |
 | `r = 1 + cos(θ)` (or `theta`, or `t`) | a radius at each angle |
 | `x^2 + y^2 = 4` | the points where both sides are equal |
+| `y < sin(x)`, `x^2 + y^2 <= 4 and y > 0` | the region where it holds, shaded |
 
 A parametric or polar curve goes once around, from 0 to 2π, unless the
-fields beside it say otherwise (`0` to `4pi`, say).
+fields beside it say otherwise (`0` to `4pi`, say). A region's edges
+are dashed where the inequality is strict, `<` or `>`.
 
 Drag pans, the wheel zooms at the pointer, a double click goes back to
 the standard view, and the ranges can be typed at the bottom. While the
-pointer is over the plot, every curve's value at that `x` is shown. The
-table button shows a table of values beside the plot, the curves
-`y = f(x)` at x from a start in steps, both of which may be expressions
-such as `pi/8`. The curves follow the calculator: after `a = 2`, a curve
-`a sin(x)` redraws. The graph can be copied or saved as a PNG.
+pointer is over the plot, every curve's value at that `x` is shown, or
+for a parametric or polar curve the `t` or `θ` at the point nearest.
+The crosshair button marks the zeros, maxima and minima of the curves
+`y = f(x)` and where they cross, each named when the pointer is on it.
+The table button shows a table of values beside the plot, at x, or t
+or θ, from a start in steps, both of which may be expressions such as
+`pi/8`; it copies to paste into a spreadsheet, or saves as CSV.
+
+The curves follow the calculator: after `a = 2`, a curve `a sin(x)`
+redraws. Variables set to a plain number that the curves use get a
+slider under the plot, from and to fields beside it, and a play button
+that sweeps it back and forth. The graph can be copied or saved as a
+PNG.
 
 ![Parametric, polar and implicit curves, with a table of values](docs/screenshots/curves.png)
 
@@ -252,13 +309,19 @@ bottom, which evaluates into the history like the expression line.
 That line also takes constructions over the vectors, drawn and listed
 with them until their cross takes them out: `point(p)`, `line(p, q)`
 through two points, `plane(p, q, r)` through three (listed with its
-equation), `span(u)` and `span(u, w)`. They follow the vectors they are
-made of.
+equation), `span(u)` and `span(u, w)`, `intersect(l, m)` of two lines
+or planes, `midpoint(p, q)` and `foot(p, l)`, the point of a line or
+plane nearest `p`, listed with its distance. `l = line([0, 0], [1, 1])`
+names one, so that others can use it: `X = intersect(l, m)`. They
+follow the vectors they are made of, and what is hidden stays hidden in
+the next session.
 
 In the plane, drag pans and the wheel zooms. An arrow whose variable is
 plain numbers, `v = [2, 1]`, has a handle on its tip: dragging it
 changes the variable, and everything depending on it follows, so after
-`w = A * v` the arrow of `w` moves along. With the plus button on, a
+`w = A * v` the arrow of `w` moves along. A point written out in a
+construction, as in `line([0, 0], [1.5, 1])`, has a handle too, and
+dragging it rewrites the numbers. With the plus button on, a
 click makes a new vector there, `u`, `v`, `w` or `v1` and on, whichever
 name is free. Anything with three dimensions switches to space, where
 drag turns the view and a tip moves in the plane facing you; the cube
@@ -415,7 +478,9 @@ as it was before that call.
 
 ## Building
 
-Requires Qt ≥ 6.9 and CMake ≥ 3.21.
+Requires Qt ≥ 6.9 and CMake ≥ 3.21. The first configure downloads the
+header-only Boost.Multiprecision, Boost.Math and Boost.Config, checked
+against their hashes; nothing of Boost is installed or shipped.
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/gcc_64
@@ -443,11 +508,14 @@ with the release's version, and fills the stable channel.
 ## Layout
 
 - `src/core` — no Qt Quick dependency: the `Lexer` and `Parser` of the
-  expression language, the `Value`s it computes, numbers or arrays, with
-  the matrix algebra in `Linear`, the `Environment` (variables, user and
+  expression language, the `Value`s it computes, numbers, arrays, text,
+  cells and dates, its `Number`s of 50 digits with their functions in
+  `Math`, the matrix algebra in `Linear`, the symbolic algebra in
+  `Symbolic`, the `Units` with the ECB's `CurrencyRates`, the `Environment` (variables, user and
   script functions, the angle unit) the expressions evaluate against,
   the `Worksheet` (the history as bindings: dependencies, updates,
-  loops), the built-in `Functions` and the table of `Constants`, the
+  loops), the built-in `Functions` (with `TextFunctions` for text,
+  dates and algebra) and the table of `Constants`, the
   `Formatter` of results, the list `Models`, `Calculator` (the facade
   QML talks to: history, sessions, settings), `ScriptEngine` (QJSEngine
   with the `calc` object and MATLAB's plotting functions), the `Figure`
@@ -473,7 +541,7 @@ with the release's version, and fills the stable channel.
 
 ## Ideas
 
-- Arbitrary precision and complex numbers, as SpeedCrunch has them.
+- Complex numbers, as SpeedCrunch has them.
 - Python scripting next to JavaScript, by embedding CPython.
 
 ## Third-party assets

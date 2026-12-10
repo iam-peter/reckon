@@ -97,9 +97,8 @@ Control {
             completions.close()
             return
         }
-        completionModel.clear()
-        for (const item of list)
-            completionModel.append(item)
+        // A new list: the view starts over, with nothing half made.
+        completionList.model = list
         completionList.currentIndex = 0
         if (!completions.visible)
             completions.open()
@@ -108,7 +107,7 @@ Control {
     function acceptCompletion() {
         if (!completions.visible || completionList.currentIndex < 0)
             return false
-        const item = completionModel.get(completionList.currentIndex)
+        const item = completionList.model[completionList.currentIndex]
         const word = currentWord()
         input.remove(input.cursorPosition - word.length, input.cursorPosition)
         input.insert(input.cursorPosition, item.insert)
@@ -198,25 +197,25 @@ Control {
 
         contentItem: ListView {
             id: completionList
-            model: ListModel { id: completionModel }
+            model: []
             clip: true
             keyNavigationWraps: true
             ScrollBar.vertical: ScrollBar {}
             delegate: ItemDelegate {
                 id: completionRow
                 required property int index
-                required property var model
+                required property var modelData
                 width: ListView.view.width
                 highlighted: ListView.isCurrentItem
                 contentItem: Row {
                     spacing: 10
                     Label {
-                        text: completionRow.model.text
+                        text: completionRow.modelData.text
                         font: editor.font
                         color: completionRow.highlighted ? completionRow.palette.highlightedText : completionRow.palette.text
                     }
                     Label {
-                        text: completionRow.model.detail
+                        text: completionRow.modelData.detail
                         elide: Text.ElideRight
                         color: completionRow.highlighted ? completionRow.palette.highlightedText : Theme.preview
                         width: completionRow.width - x - 20

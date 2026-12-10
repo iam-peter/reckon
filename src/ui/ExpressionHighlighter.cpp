@@ -53,9 +53,16 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
         QTextCharFormat format;
         switch (token.type) {
         case Token::Number:
+        case Token::String:
             format.setForeground(m_numberColor);
             break;
         case Token::Identifier:
+            // for, if, end: the words of blocks.
+            if (isBlockWord(token.text)) {
+                format.setForeground(m_operatorColor);
+                format.setFontWeight(QFont::Bold);
+                break;
+            }
             if (m_calculator && m_calculator->isFunction(token.text))
                 format.setForeground(m_functionColor);
             else if (m_calculator && (m_calculator->isVariable(token.text) || m_calculator->isUnit(token.text)))
@@ -82,9 +89,11 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
             openParens.removeLast();
             continue;
         case Token::LeftBracket:
+        case Token::LeftBrace:
             openBrackets.append(token.position);
             continue;
         case Token::RightBracket:
+        case Token::RightBrace:
             if (openBrackets.isEmpty()) {
                 format.setForeground(m_errorColor);
                 format.setFontWeight(QFont::Bold);

@@ -48,12 +48,19 @@ Value Environment::variable(const QString &name, int position) const
     if (it != m_variables.cend())
         return *it;
     if (name == u"pi"_s)
-        return std::numbers::pi;
+        return num::pi();
     if (name == u"e"_s)
-        return std::numbers::e;
+        return num::e();
+    // now and today, which take nothing.
+    if (const FunctionInfo *function = findBuiltinFunction(name); function && function->maxArgs == 0)
+        return function->callValues({}, *this);
     // Units come last, so a variable m hides the meter.
-    if (const Unit *unit = findUnit(name))
+    if (const Unit *unit = findUnit(name)) {
+        if (unit->category == CurrencyCategory)
+            note(u"#currency"_s);
+        checkUnitUsable(*unit);
         return Value(unit->factor).withDimension(unit->dimension);
+    }
     throw CalcError{u"Unknown variable %1"_s.arg(name), position};
 }
 
@@ -118,7 +125,7 @@ namespace {
 // What a built-in function does with units: most want plain numbers;
 // some keep the unit of what they are given, sum and max say, or
 // change it, as sqrt does.
-enum class UnitRule { Plain, Same, Ignore, SquareRoot, CubeRoot, Square, Product };
+enum class UnitRule { Plain, Same, Ignore, SquareRoot, CubeRoot, Square, Product, Inverse, PowerOfRows, PowerOfCount };
 
 UnitRule unitRule(const QString &name)
 {
@@ -126,9 +133,11 @@ UnitRule unitRule(const QString &name)
         QHash<QString, UnitRule> map;
         for (const char *same : {"abs", "min", "max", "sum", "mean", "average", "median", "round", "floor", "ceil",
                                  "trunc", "sort", "flip", "cumsum", "diff", "norm", "linspace", "stddev", "std",
-                                 "hypot", "reshape", "transpose", "diag"})
+                                 "hypot", "reshape", "transpose", "diag", "mod", "gcd", "lcm", "int", "frac",
+                                 "geomean", "trace", "eig"})
             map.insert(QString::fromLatin1(same), UnitRule::Same);
-        for (const char *ignore : {"length", "numel", "size", "sign", "find", "any", "all", "isequal"})
+        for (const char *ignore : {"length", "numel", "size", "sign", "find", "any", "all", "isequal", "atan2",
+                                   "idiv", "rank", "cond"})
             map.insert(QString::fromLatin1(ignore), UnitRule::Ignore);
         map.insert(u"sqrt"_s, UnitRule::SquareRoot);
         map.insert(u"cbrt"_s, UnitRule::CubeRoot);
@@ -136,6 +145,14 @@ UnitRule unitRule(const QString &name)
         map.insert(u"variance"_s, UnitRule::Square);
         map.insert(u"dot"_s, UnitRule::Product);
         map.insert(u"cross"_s, UnitRule::Product);
+        map.insert(u"kron"_s, UnitRule::Product);
+        // trapz(y) keeps the unit of y, trapz(x, y) multiplies the two.
+        map.insert(u"trapz"_s, UnitRule::Product);
+        map.insert(u"inv"_s, UnitRule::Inverse);
+        map.insert(u"pinv"_s, UnitRule::Inverse);
+        map.insert(u"det"_s, UnitRule::PowerOfRows);
+        map.insert(u"prod"_s, UnitRule::PowerOfCount);
+        map.insert(u"product"_s, UnitRule::PowerOfCount);
         return map;
     }();
     return rules.value(name, UnitRule::Plain);
@@ -184,6 +201,21 @@ Value Environment::call(const QString &name, const QList<Value> &arguments, int 
     case UnitRule::Product:
         result = arguments.value(0).dimension() * arguments.value(1).dimension();
         break;
+    case UnitRule::Inverse:
+        result = dimension.power(-1);
+        break;
+    case UnitRule::PowerOfRows:
+        result = dimension.power(Number(arguments.value(0).rows()));
+        break;
+    case UnitRule::PowerOfCount: {
+        // A vector's elements together, a matrix' column by column.
+        const Value &first = arguments.value(0);
+        const qsizetype count = first.rows() == 1 || first.cols() == 1 ? first.size() : first.rows();
+        if (arguments.size() > 1)
+            throw CalcError{u"%1 along a dimension needs plain numbers"_s.arg(name), position};
+        result = dimension.power(Number(count));
+        break;
+    }
     }
     if (!result)
         throw CalcError{u"%1 of %2 has no unit"_s.arg(name, dimension.text()), position};
@@ -223,6 +255,24 @@ Value Environment::callPlain(const QString &name, const QList<Value> &arguments,
         } popper{m_frames};
         return function.body->evaluate(*this);
     }
+    const FunctionInfo *builtin = m_scriptFunctions.contains(name) ? nullptr : findBuiltinFunction(name);
+    if (!builtin || !builtin->anyKind) {
+        for (const Value &argument : arguments) {
+            if (argument.isNumeric())
+                continue;
+            if (builtin) {
+                try {
+                    if (const std::optional<Value> value = callOnKinds(name, arguments, *this))
+                        return *value;
+                } catch (CalcError &error) {
+                    if (error.position < 0)
+                        error.position = position;
+                    throw;
+                }
+            }
+            throw CalcError{u"%1 needs numbers, not %2"_s.arg(name, argument.kindName()), position};
+        }
+    }
     if (const auto it = m_scriptFunctions.constFind(name); it != m_scriptFunctions.cend()) {
         if (it->arity >= 0 && arguments.size() != it->arity)
             throw CalcError{u"%1 takes %2"_s.arg(name, argumentCount(it->arity)), position};
@@ -235,7 +285,7 @@ Value Environment::callPlain(const QString &name, const QList<Value> &arguments,
             throw;
         }
     }
-    if (const FunctionInfo *builtin = findBuiltinFunction(name)) {
+    if (builtin) {
         if (builtin->alongColumns) {
             try {
                 if (const std::optional<Value> reduced = reduceAlong(*builtin, arguments, *this))
@@ -291,6 +341,12 @@ QList<Value> Environment::callMultiple(const QString &name, const QList<Value> &
             throw CalcError{u"[…] = %1 needs plain numbers, not %2"_s.arg(name, argument.unit()), position};
     }
     const FunctionInfo *builtin = findBuiltinFunction(name);
+    if (builtin && !builtin->anyKind) {
+        for (const Value &argument : arguments) {
+            if (!argument.isNumeric())
+                throw CalcError{u"%1 needs numbers, not %2"_s.arg(name, argument.kindName()), position};
+        }
+    }
     const bool own = (m_scope && m_scope->owns(name)) || m_userFunctions.contains(name)
         || m_scriptFunctions.contains(name);
     if (own || !builtin || !builtin->callMultiple) {
@@ -343,7 +399,7 @@ Value Environment::eachElement(const QList<Value> &arguments, int position, bool
             try {
                 result.append(call(numbers));
             } catch (const CalcError &) {
-                result.append(std::nan(""));
+                result.append(num::nan());
             }
         } else {
             result.append(call(numbers));
@@ -360,11 +416,6 @@ FunctionPredicate Environment::callPredicate() const
 QString Environment::argumentCount(int count)
 {
     return count == 1 ? u"one argument"_s : u"%1 arguments"_s.arg(count);
-}
-
-Value Environment::evaluateWith(const ExprPtr &expr, const QString &name, Number value)
-{
-    return evaluateWith(expr, name, Value(value));
 }
 
 Value Environment::evaluateWith(const ExprPtr &expr, const QString &name, const Value &value)
@@ -388,20 +439,37 @@ Value Environment::evaluateWith(const ExprPtr &expr, const QHash<QString, Value>
 Number Environment::toRadians(Number angle) const
 {
     note(u"#angle"_s);
-    return angleUnit == AngleUnit::Degrees ? qDegreesToRadians(angle) : angle;
+    return angleUnit == AngleUnit::Degrees ? angle * num::pi() / 180 : angle;
 }
 
 Number Environment::fromRadians(Number radians) const
 {
     note(u"#angle"_s);
-    return angleUnit == AngleUnit::Degrees ? qRadiansToDegrees(radians) : radians;
+    return angleUnit == AngleUnit::Degrees ? radians * 180 / num::pi() : radians;
 }
 
-qint64 Environment::toInteger(Number value, int position)
+Environment::Word Environment::toWord(const Number &value, int position)
 {
-    if (!std::isfinite(value) || std::floor(value) != value)
+    static const Number lowest = -num::fromText("9223372036854775808");
+    static const Number limit = num::fromText("18446744073709551616");
+    if (!num::isfinite(value) || num::floor(value) != value)
         throw CalcError{u"Bitwise operations need integers"_s, position};
-    if (std::fabs(value) > 9.0e18)
+    if (value < lowest || value >= limit)
+        throw CalcError{u"Bitwise operations need integers from -2^63 up to 2^64"_s, position};
+    if (value < 0)
+        return {quint64(value.convert_to<qint64>()), true};
+    return {value.convert_to<quint64>(), false};
+}
+
+Number Environment::fromWord(quint64 bits, bool asSigned)
+{
+    return asSigned ? Number(qint64(bits)) : Number(bits);
+}
+
+qint64 Environment::toInteger(const Number &value, int position)
+{
+    const Word word = toWord(value, position);
+    if (!word.negative && (word.bits >> 63))
         throw CalcError{u"Integer too large"_s, position};
-    return qint64(value);
+    return qint64(word.bits);
 }

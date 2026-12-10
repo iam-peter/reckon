@@ -1,4 +1,5 @@
 #include "Contours.h"
+#include "Math.h"
 
 #include <QHash>
 
@@ -15,7 +16,7 @@ void eachTriangle(const Grid &grid, F f)
 {
     const qsizetype columns = grid.x.size();
     const qsizetype rows = grid.y.size();
-    auto good = [&grid](qsizetype i) { return std::isfinite(grid.z[i]); };
+    auto good = [&grid](qsizetype i) { return num::isfinite(grid.z[i]); };
     for (qsizetype r = 0; r + 1 < rows; ++r) {
         for (qsizetype c = 0; c + 1 < columns; ++c) {
             const qsizetype a = r * columns + c;
@@ -170,7 +171,7 @@ QList<QPolygonF> band(const Grid &grid, double low, double high)
 QList<double> levels(double min, double max, int count)
 {
     QList<double> result;
-    if (!(min < max) || !std::isfinite(min) || !std::isfinite(max))
+    if (!(min < max) || !num::isfinite(min) || !num::isfinite(max))
         return result;
     if (count > 0) {
         for (int k = 1; k <= count; ++k)
@@ -178,12 +179,12 @@ QList<double> levels(double min, double max, int count)
         return result;
     }
     const double rough = (max - min) / 8;
-    const double power = std::pow(10.0, std::floor(std::log10(rough)));
+    const double power = num::pow(10.0, num::floor(num::log10(rough)));
     const double normalized = rough / power;
     const double step = (normalized < 1.5 ? 1 : normalized < 3.5 ? 2 : normalized < 7.5 ? 5 : 10) * power;
-    for (double v = std::floor(min / step) * step; v <= max; v += step) {
+    for (double v = num::floor(min / step) * step; v <= max; v += step) {
         // Snapped, so 0.30000000000000004 is 0.3.
-        const double level = std::round(v / step) * step;
+        const double level = num::round(v / step) * step;
         if (level > min && level < max)
             result.append(level);
     }

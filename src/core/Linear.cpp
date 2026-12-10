@@ -11,7 +11,7 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-constexpr Number Epsilon = std::numeric_limits<Number>::epsilon();
+const Number Epsilon = std::numeric_limits<Number>::epsilon();
 
 // Row by row, which elimination walks along.
 struct Dense
@@ -44,7 +44,7 @@ struct Dense
     {
         Number m = 0;
         for (Number x : data)
-            m = std::max(m, std::fabs(x));
+            m = std::max(m, num::fabs(x));
         return m;
     }
 };
@@ -77,10 +77,10 @@ bool decompose(Dense &m, std::vector<qsizetype> &order, int &sign)
     for (qsizetype k = 0; k < n; ++k) {
         qsizetype pivot = k;
         for (qsizetype r = k + 1; r < n; ++r) {
-            if (std::fabs(m(r, k)) > std::fabs(m(pivot, k)))
+            if (num::fabs(m(r, k)) > num::fabs(m(pivot, k)))
                 pivot = r;
         }
-        if (std::fabs(m(pivot, k)) <= tiny) {
+        if (num::fabs(m(pivot, k)) <= tiny) {
             regular = false;
             m(pivot, k) = 0;
             continue;
@@ -111,7 +111,7 @@ Dense leastSquares(Dense a, Dense b, int position)
         Number norm = 0;
         for (qsizetype r = k; r < m; ++r)
             norm += a(r, k) * a(r, k);
-        norm = std::sqrt(norm);
+        norm = num::sqrt(norm);
         if (norm <= tiny)
             throw CalcError{u"The columns of the matrix depend on each other"_s, position};
         const Number alpha = a(k, k) > 0 ? -norm : norm;
@@ -163,8 +163,8 @@ QList<Number> symmetricEigenvalues(Dense a)
                 if (a(p, q) == 0)
                     continue;
                 const Number theta = (a(q, q) - a(p, p)) / (2 * a(p, q));
-                const Number t = (theta >= 0 ? 1 : -1) / (std::fabs(theta) + std::sqrt(theta * theta + 1));
-                const Number c = 1 / std::sqrt(t * t + 1);
+                const Number t = (theta >= 0 ? 1 : -1) / (num::fabs(theta) + num::sqrt(theta * theta + 1));
+                const Number c = 1 / num::sqrt(t * t + 1);
                 const Number s = t * c;
                 for (qsizetype k = 0; k < n; ++k) {
                     const Number kp = a(k, p);
@@ -195,7 +195,7 @@ bool blockEigenvalues(Number a, Number b, Number c, Number d, Number &first, Num
     const Number discriminant = (a - d) * (a - d) / 4 + b * c;
     if (discriminant < 0)
         return false;
-    const Number root = std::sqrt(discriminant);
+    const Number root = num::sqrt(discriminant);
     first = half - root;
     second = half + root;
     return true;
@@ -211,7 +211,7 @@ QList<Number> generalEigenvalues(Dense h, int position)
         Number norm = 0;
         for (qsizetype r = k + 1; r < n; ++r)
             norm += h(r, k) * h(r, k);
-        norm = std::sqrt(norm);
+        norm = num::sqrt(norm);
         if (norm == 0)
             continue;
         const Number alpha = h(k + 1, k) > 0 ? -norm : norm;
@@ -245,7 +245,7 @@ QList<Number> generalEigenvalues(Dense h, int position)
     qsizetype m = n;
     int stuck = 0;
     auto small = [&h](qsizetype r) {
-        return std::fabs(h(r, r - 1)) <= Epsilon * (std::fabs(h(r, r)) + std::fabs(h(r - 1, r - 1)));
+        return num::fabs(h(r, r - 1)) <= Epsilon * (num::fabs(h(r, r)) + num::fabs(h(r - 1, r - 1)));
     };
     while (m > 0) {
         if (m == 1) {
@@ -279,16 +279,16 @@ QList<Number> generalEigenvalues(Dense h, int position)
         Number first = 0;
         Number second = 0;
         if (blockEigenvalues(h(m - 2, m - 2), h(m - 2, m - 1), h(m - 1, m - 2), h(m - 1, m - 1), first, second))
-            shift = std::fabs(first - h(m - 1, m - 1)) < std::fabs(second - h(m - 1, m - 1)) ? first : second;
+            shift = num::fabs(first - h(m - 1, m - 1)) < num::fabs(second - h(m - 1, m - 1)) ? first : second;
         if (stuck % 11 == 10)
-            shift += std::fabs(h(m - 1, m - 2)) + std::fabs(h(m - 2, m - 3));
+            shift += num::fabs(h(m - 1, m - 2)) + num::fabs(h(m - 2, m - 3));
         for (qsizetype k = 0; k < m; ++k)
             h(k, k) -= shift;
         std::vector<std::pair<Number, Number>> rotations;
         for (qsizetype k = 0; k + 1 < m; ++k) {
             const Number x = h(k, k);
             const Number y = h(k + 1, k);
-            const Number r = std::hypot(x, y);
+            const Number r = num::hypot(x, y);
             const Number c = r == 0 ? 1 : x / r;
             const Number s = r == 0 ? 0 : y / r;
             rotations.emplace_back(c, s);
@@ -356,7 +356,7 @@ void completeOrthonormal(Dense &q, std::vector<bool> &filled)
                 best = w;
             }
         }
-        const Number norm = std::sqrt(bestNorm);
+        const Number norm = num::sqrt(bestNorm);
         for (qsizetype r = 0; r < m; ++r)
             q(r, j) = best[size_t(r)] / norm;
         filled[size_t(j)] = true;
@@ -380,12 +380,12 @@ void tallSvd(Dense b, Dense &u, std::vector<Number> &sigma, Dense &v)
                     beta += b(i, q) * b(i, q);
                     gamma += b(i, p) * b(i, q);
                 }
-                if (gamma == 0 || std::fabs(gamma) <= Epsilon * std::sqrt(alpha * beta))
+                if (gamma == 0 || num::fabs(gamma) <= Epsilon * num::sqrt(alpha * beta))
                     continue;
                 rotated = true;
                 const Number zeta = (beta - alpha) / (2 * gamma);
-                const Number t = (zeta >= 0 ? 1 : -1) / (std::fabs(zeta) + std::sqrt(1 + zeta * zeta));
-                const Number c = 1 / std::sqrt(1 + t * t);
+                const Number t = (zeta >= 0 ? 1 : -1) / (num::fabs(zeta) + num::sqrt(1 + zeta * zeta));
+                const Number c = 1 / num::sqrt(1 + t * t);
                 const Number s = c * t;
                 for (qsizetype i = 0; i < m; ++i) {
                     const Number bp = b(i, p);
@@ -409,7 +409,7 @@ void tallSvd(Dense b, Dense &u, std::vector<Number> &sigma, Dense &v)
         Number sum = 0;
         for (qsizetype i = 0; i < m; ++i)
             sum += b(i, j) * b(i, j);
-        norms[size_t(j)] = std::sqrt(sum);
+        norms[size_t(j)] = num::sqrt(sum);
     }
     std::vector<qsizetype> order(static_cast<size_t>(n));
     for (qsizetype j = 0; j < n; ++j)
@@ -460,7 +460,7 @@ void normalizeSigns(Dense &q)
     for (qsizetype c = 0; c < q.cols; ++c) {
         qsizetype at = 0;
         for (qsizetype r = 1; r < q.rows; ++r) {
-            if (std::fabs(q(r, c)) > std::fabs(q(at, c)) * (1 + 1e-9))
+            if (num::fabs(q(r, c)) > num::fabs(q(at, c)) * (1 + 1e-9))
                 at = r;
         }
         if (q.rows > 0 && q(at, c) < 0) {
@@ -604,10 +604,10 @@ Number determinant(const Value &a, int position)
 Value power(const Value &a, Number n, int position)
 {
     needSquare(a, "A matrix power", position);
-    if (std::floor(n) != n || std::fabs(n) > 1e9)
+    if (num::floor(n) != n || num::fabs(n) > 1e9)
         throw CalcError{u"A matrix power needs a whole exponent: use .^ for element by element"_s, position};
     Value base = n < 0 ? inverse(a, position) : a;
-    qint64 k = qint64(std::fabs(n));
+    qint64 k = qint64(num::fabs(n));
     Value result = identity(a.rows());
     while (k > 0) {
         if (k & 1)
@@ -628,10 +628,10 @@ Value rref(const Value &a)
     for (qsizetype c = 0; c < m.cols && row < m.rows; ++c) {
         qsizetype pivot = row;
         for (qsizetype r = row + 1; r < m.rows; ++r) {
-            if (std::fabs(m(r, c)) > std::fabs(m(pivot, c)))
+            if (num::fabs(m(r, c)) > num::fabs(m(pivot, c)))
                 pivot = r;
         }
-        if (std::fabs(m(pivot, c)) <= tiny) {
+        if (num::fabs(m(pivot, c)) <= tiny) {
             for (qsizetype r = row; r < m.rows; ++r)
                 m(r, c) = 0;
             continue;
@@ -684,14 +684,14 @@ QList<Number> eigenvalues(const Value &a, int position)
     bool symmetric = true;
     for (qsizetype r = 0; r < m.rows && symmetric; ++r) {
         for (qsizetype c = r + 1; c < m.cols; ++c) {
-            if (std::fabs(m(r, c) - m(c, r)) > tolerance(m)) {
+            if (num::fabs(m(r, c) - m(c, r)) > tolerance(m)) {
                 symmetric = false;
                 break;
             }
         }
     }
     for (Number x : m.data) {
-        if (!std::isfinite(x))
+        if (!num::isfinite(x))
             throw CalcError{u"eig needs finite numbers"_s, position};
     }
     return symmetric ? symmetricEigenvalues(m) : generalEigenvalues(m, position);
@@ -703,11 +703,11 @@ Number norm(const Value &a)
         Number sum = 0;
         for (qsizetype i = 0; i < a.size(); ++i)
             sum += a.at(i) * a.at(i);
-        return std::sqrt(sum);
+        return num::sqrt(sum);
     }
     const Value gram = multiply(transpose(a), a);
     const QList<Number> values = symmetricEigenvalues(Dense(gram));
-    return values.isEmpty() ? 0 : std::sqrt(std::max<Number>(values.last(), 0));
+    return values.isEmpty() ? 0 : num::sqrt(std::max<Number>(values.last(), 0));
 }
 
 Value eigenvectors(const Value &a, const QList<Number> &values, int position)
@@ -722,7 +722,7 @@ Value eigenvectors(const Value &a, const QList<Number> &values, int position)
         // Equal eigenvalues share a space of eigenvectors.
         qsizetype count = 1;
         while (column + count < values.size()
-               && std::fabs(values[column + count] - values[column]) <= 1e-8 * scale)
+               && num::fabs(values[column + count] - values[column]) <= 1e-8 * scale)
             ++count;
         Dense shifted = m;
         for (qsizetype i = 0; i < n; ++i)
@@ -773,7 +773,7 @@ std::pair<Value, Value> qr(const Value &a)
         Number norm = 0;
         for (qsizetype i = k; i < m; ++i)
             norm += r(i, k) * r(i, k);
-        norm = std::sqrt(norm);
+        norm = num::sqrt(norm);
         if (norm == 0)
             continue;
         const Number alpha = r(k, k) > 0 ? -norm : norm;
@@ -822,7 +822,7 @@ Lu lu(const Value &a)
     for (qsizetype c = 0; c < k; ++c) {
         qsizetype pivot = c;
         for (qsizetype r = c + 1; r < m; ++r) {
-            if (std::fabs(u(r, c)) > std::fabs(u(pivot, c)))
+            if (num::fabs(u(r, c)) > num::fabs(u(pivot, c)))
                 pivot = r;
         }
         if (pivot != c) {
@@ -832,7 +832,7 @@ Lu lu(const Value &a)
                 std::swap(l(c, j), l(pivot, j));
             std::swap(order[size_t(c)], order[size_t(pivot)]);
         }
-        if (std::fabs(u(c, c)) <= tiny)
+        if (num::fabs(u(c, c)) <= tiny)
             continue;
         for (qsizetype r = c + 1; r < m; ++r) {
             const Number f = u(r, c) / u(c, c);
@@ -927,20 +927,20 @@ Value exponential(const Value &a, int position)
 {
     needSquare(a, "expm", position);
     if (!a.isArray())
-        return std::exp(a.at(0));
+        return num::exp(a.at(0));
     const qsizetype n = a.rows();
     Dense m(a);
     Number rowSum = 0;
     for (qsizetype r = 0; r < n; ++r) {
         Number s = 0;
         for (qsizetype c = 0; c < n; ++c)
-            s += std::fabs(m(r, c));
+            s += num::fabs(m(r, c));
         rowSum = std::max(rowSum, s);
     }
-    if (!std::isfinite(rowSum))
+    if (!num::isfinite(rowSum))
         throw CalcError{u"expm needs finite numbers"_s, position};
-    const int j = rowSum > 0 ? std::max(0, 1 + int(std::floor(std::log2(rowSum)))) : 0;
-    const Number scale = std::ldexp(1.0, -j);
+    const int j = rowSum > 0 ? std::max(0, 1 + int(num::floor(num::log2(rowSum)))) : 0;
+    const Number scale = num::ldexp(1.0, -j);
     for (Number &x : m.data)
         x *= scale;
     const int q = 6;

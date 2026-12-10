@@ -28,16 +28,49 @@ Calculator::Calculator(QObject *parent)
     , m_userFunctions(new NameListModel(this))
     , m_functions(new NameListModel(this))
     , m_constants(new NameListModel(this))
+    , m_units(new NameListModel(this))
     , m_script(new ScriptEngine(this))
+    , m_rates(new CurrencyRates(this))
 {
+    NumberFormat shortFormat;
+    shortFormat.digits = NumberFormat::ElementDigits;
     QList<NamedEntry> constantEntries;
     for (const ConstantInfo &constant : ::constants()) {
-        const QString value = formatNumber(constant.value);
+        const QString value = formatNumber(constant.value, shortFormat);
         constantEntries.append({constant.name, value + (constant.unit.isEmpty() ? QString() : u' ' + constant.unit),
-                                QString(), constant.category, true, value});
+                                QString(), constant.category, true, formatNumber(constant.value)});
     }
     m_constants->setEntries(constantEntries);
+    m_units->setEntries(unitEntries());
     refreshLists();
+    // New rates, or none: entries with currencies in them follow.
+    connect(m_rates, &CurrencyRates::ratesChanged, this, [this] {
+        m_units->setEntries(unitEntries());
+        m_sheet.namesChanged({u"#currency"_s});
+        syncHistory();
+        refreshVariables();
+        emit currencyRatesChanged();
+        finish({});
+    });
+    connect(m_rates, &CurrencyRates::statusChanged, this, &Calculator::currencyRatesChanged);
+}
+
+bool Calculator::currencyRates() const
+{
+    return m_rates->isEnabled();
+}
+
+void Calculator::setCurrencyRates(bool enabled)
+{
+    if (enabled == m_rates->isEnabled())
+        return;
+    m_rates->setEnabled(enabled);
+    emit currencyRatesChanged();
+}
+
+QString Calculator::currencyStatus() const
+{
+    return m_rates->status();
 }
 
 Calculator::AngleUnit Calculator::angleUnit() const
@@ -180,6 +213,14 @@ HistoryEntry Calculator::historyEntry(int index) const
         entry.result = entry.definition ? sheet.definition : formatValue(sheet.value);
         if (!entry.definition)
             entry.grid = formatGrid(sheet.value, m_format, ShownRows);
+        // [V, D] = eig(A): every output, in the order written.
+        if (sheet.values.size() > 1) {
+            for (const QString &name : sheet.names) {
+                const auto it = sheet.values.constFind(name);
+                if (it != sheet.values.cend())
+                    entry.outputs.append({name, *it, formatValue(*it), formatGrid(*it, m_format, ShownRows)});
+            }
+        }
     }
     QStringList replaced;
     for (const QString &name : sheet.names) {
@@ -214,10 +255,13 @@ QVariantMap Calculator::bitField(const QString &expression) const
         return {};
     const Number v = value->at(0);
     // -2^63 up to, not including, 2^64.
-    if (!std::isfinite(v) || v != std::floor(v) || v < -9223372036854775808.0 || v >= 18446744073709551616.0)
+    Environment::Word word;
+    try {
+        word = Environment::toWord(v);
+    } catch (const CalcError &) {
         return {};
-    const quint64 bits = v < 0 ? quint64(qint64(v)) : quint64(v);
-    return {{u"bits"_s, QString::number(bits, 2).rightJustified(64, u'0')}, {u"negative"_s, v < 0}};
+    }
+    return {{u"bits"_s, QString::number(word.bits, 2).rightJustified(64, u'0')}, {u"negative"_s, word.negative}};
 }
 
 QString Calculator::bitsText(const QString &bits, bool negative) const
@@ -227,11 +271,11 @@ QString Calculator::bitsText(const QString &bits, bool negative) const
     if (!ok)
         return {};
     const bool signedValue = negative && (word >> 63);
-    const Number value = signedValue ? Number(qint64(word)) : Number(word);
+    const Number value = Environment::fromWord(word, signedValue);
     const bool based = m_format.mode == NumberFormat::Binary || m_format.mode == NumberFormat::Octal
                        || m_format.mode == NumberFormat::Hexadecimal;
-    // Doubles hold whole numbers exactly up to 2^53.
-    if (based && std::fabs(value) <= 9007199254740992.0)
+    // Every 64-bit word is exact, in any base.
+    if (based)
         return formatNumber(value, m_format);
     return signedValue ? QString::number(qint64(word)) : QString::number(word);
 }
@@ -275,7 +319,7 @@ std::optional<Value> Calculator::previewValue(const QString &expression) const
                     earlier.insert(target.name, value);
             }
         }
-        if (!value.isArray() && !std::isfinite(value.at(0)))
+        if (!value.isArray() && !num::isfinite(value.at(0)))
             return {};
         return value;
     } catch (const CalcError &) {
@@ -288,9 +332,57 @@ QString Calculator::formatValue(const Value &value) const
     return formatResult(value, m_format, ShownElements);
 }
 
+// One entry a unit, under its shortest name, its other names to search
+// by in the description: "ft", "foot, feet · 0.3048 m".
+QList<NamedEntry> Calculator::unitEntries()
+{
+    NumberFormat shortFormat;
+    shortFormat.digits = NumberFormat::ElementDigits;
+    QList<NamedEntry> entries;
+    const QList<Unit> &all = ::units();
+    for (qsizetype i = 0; i < all.size();) {
+        qsizetype end = i + 1;
+        while (end < all.size() && all[end].description == all[i].description && all[end].factor == all[i].factor)
+            ++end;
+        const Unit &unit = all[i];
+        QStringList others;
+        for (qsizetype k = i + 1; k < end; ++k)
+            others.append(all[k].name);
+        QString value;
+        if (unit.category == CurrencyCategory && unit.name != u"EUR"_s) {
+            value = hasCurrencyRates() && unit.factor != 0 ? formatNumber(unit.factor, shortFormat) + u" EUR"_s
+                                                           : QString();
+        } else if (unit.offset != 0) {
+            value = unit.factor == 1 ? u"x + %1 K"_s.arg(formatNumber(unit.offset, shortFormat))
+                                     : u"%1 x + %2 K"_s.arg(formatNumber(unit.factor, shortFormat),
+                                                            formatNumber(unit.offset, shortFormat));
+        } else if (unit.dimension.isNone()) {
+            value = formatNumber(unit.factor, shortFormat);
+        } else {
+            value = formatNumber(unit.factor, shortFormat) + u' ' + unit.dimension.text();
+        }
+        QString description = unit.description;
+        if (!others.isEmpty())
+            description += u" · "_s + others.join(u", "_s);
+        entries.append({unit.name, value, description, unit.category, true, u' ' + unit.name});
+        i = end;
+    }
+    return entries;
+}
+
+QString Calculator::formatShort(const Value &value) const
+{
+    NumberFormat format = m_format;
+    format.digits = std::min(format.digits, NumberFormat::ElementDigits);
+    return formatResult(value, format, ShownElements);
+}
+
 QString Calculator::formatValue(double value) const
 {
-    return formatNumber(value, m_format);
+    // A double has no more than 17 digits worth showing.
+    NumberFormat format = m_format;
+    format.digits = std::min(format.digits, NumberFormat::ElementDigits);
+    return formatNumber(Number(value), format);
 }
 
 QVariantList Calculator::completions(const QString &prefix) const
@@ -319,14 +411,14 @@ QVariantList Calculator::completions(const QString &prefix) const
     const auto &variables = m_env.variables();
     for (auto it = variables.cbegin(); it != variables.cend(); ++it) {
         if (it.key() == u"ans"_s && matches(it.key()))
-            add(it.key(), it.key(), formatValue(m_env.variable(it.key())));
+            add(it.key(), it.key(), formatShort(m_env.variable(it.key())));
         else if (matches(it.key()) && !m_sheet.owns(it.key()))
-            add(it.key(), it.key(), formatValue(it.value()));
+            add(it.key(), it.key(), formatShort(it.value()));
     }
     for (const QString &name : m_sheet.variableNames()) {
         const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
         if (matches(name))
-            add(name, name, entry.error.isEmpty() ? formatValue(m_sheet.valueOf(m_sheet.ownerIndex(name), name)) : entry.error);
+            add(name, name, entry.error.isEmpty() ? formatShort(m_sheet.valueOf(m_sheet.ownerIndex(name), name)) : entry.error);
     }
     for (const QString &name : m_sheet.functionNames()) {
         const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
@@ -335,13 +427,21 @@ QVariantList Calculator::completions(const QString &prefix) const
                 entry.function.source);
     }
     if (matches(u"pi"_s))
-        add(u"pi"_s, u"pi"_s, formatValue(std::numbers::pi));
+        add(u"pi"_s, u"pi"_s, formatShort(num::pi()));
     if (matches(u"e"_s))
-        add(u"e"_s, u"e"_s, formatValue(std::numbers::e));
+        add(u"e"_s, u"e"_s, formatShort(num::e()));
+    // Units by any of their names, unless a variable hides them.
+    for (const Unit &unit : ::units()) {
+        if (matches(unit.name) && !m_env.hasVariable(unit.name) && !m_sheet.owns(unit.name))
+            add(unit.name, unit.name, u"Unit: %1"_s.arg(unit.description));
+    }
     std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
         return a.toMap().value(u"text"_s).toString().compare(b.toMap().value(u"text"_s).toString(),
                                                               Qt::CaseInsensitive) < 0;
     });
+    // Enough to choose from; typing on narrows the rest down.
+    if (list.size() > MaxCompletions)
+        list.resize(MaxCompletions);
     return list;
 }
 
@@ -368,7 +468,7 @@ void Calculator::unbindFunction(const QString &name)
 // A value written into an expression: exact, as short as that allows.
 QString Calculator::numberText(const Value &value)
 {
-    auto text = [](Number x) { return QString::number(x, 'g', QLocale::FloatingPointShortest); };
+    auto text = [](const Number &x) { return num::exactText(x); };
     if (!value.isArray())
         return text(value.at(0));
     QStringList rows;
@@ -395,6 +495,51 @@ QList<std::pair<QString, Value>> Calculator::variableValues() const
             values.append({name, m_sheet.valueOf(m_sheet.ownerIndex(name), name)});
     }
     return values;
+}
+
+QVariantList Calculator::sliders(const QStringList &expressions) const
+{
+    // The curves' own variables are no sliders.
+    QSet<QString> seen = {u"x"_s, u"y"_s, u"t"_s, u"theta"_s, u"θ"_s, u"ans"_s};
+    QStringList names;
+    std::function<void(const QString &, int)> scan = [&](const QString &text, int depth) {
+        for (const Token &token : tokenize(text, true)) {
+            if (token.type != Token::Identifier || seen.contains(token.text))
+                continue;
+            seen.insert(token.text);
+            if (const std::optional<UserFunction> function = m_env.userFunction(token.text)) {
+                if (depth < 8)
+                    scan(function->source, depth + 1);
+                continue;
+            }
+            names.append(token.text);
+        }
+    };
+    for (const QString &expression : expressions)
+        scan(expression, 0);
+    static const QRegularExpression number(uR"(^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$)"_s);
+    QVariantList result;
+    std::sort(names.begin(), names.end());
+    for (const QString &name : std::as_const(names)) {
+        const int owner = m_sheet.ownerIndex(name);
+        Value value;
+        if (owner >= 0) {
+            if (m_sheet.isFunction(name) || !number.match(m_sheet.valueSource(owner).trimmed()).hasMatch())
+                continue;
+            const std::optional<Value> current = currentValue(name);
+            if (!current)
+                continue;
+            value = *current;
+        } else if (m_env.variables().contains(name)) {
+            value = m_env.variables().value(name);
+        } else {
+            continue;
+        }
+        if (!value.isNumeric() || value.isArray() || value.hasUnit() || !num::isfinite(value.at(0)))
+            continue;
+        result.append(QVariantMap{{u"name"_s, name}, {u"value"_s, num::toDouble(value.at(0))}});
+    }
+    return result;
 }
 
 bool Calculator::isPlainValue(const QString &name) const
@@ -543,9 +688,9 @@ QString Calculator::checkVariable(const QString &text, const QString &current) c
     try {
         Environment scratch = m_env;
         const Value value = parseExpression(expression, functionPredicate())->evaluate(scratch);
-        if (!value.isArray() && std::isnan(value.at(0)))
+        if (!value.isArray() && num::isnan(value.at(0)))
             return u"Not a number"_s;
-        if (!value.isArray() && std::isinf(value.at(0)))
+        if (!value.isArray() && num::isinf(value.at(0)))
             return u"Result is too large"_s;
     } catch (const CalcError &error) {
         return error.message;
@@ -701,9 +846,9 @@ QString Calculator::setVariable(const QString &name, const QString &text)
     } catch (const CalcError &error) {
         return error.message;
     }
-    if (!value.isArray() && std::isnan(value.at(0)))
+    if (!value.isArray() && num::isnan(value.at(0)))
         return u"Not a number"_s;
-    if (!value.isArray() && std::isinf(value.at(0)))
+    if (!value.isArray() && num::isinf(value.at(0)))
         return u"Result is too large"_s;
 
     const int owner = m_sheet.ownerIndex(name);
@@ -796,9 +941,9 @@ void Calculator::refreshVariables()
         return a.compare(b, Qt::CaseInsensitive) < 0;
     });
     const QHash<QString, int> references = referenceCounts();
-    entries.append({u"ans"_s, formatValue(m_env.variable(u"ans"_s)), u"The last result"_s, QString(), true, u"ans"_s});
-    entries.append({u"pi"_s, formatValue(std::numbers::pi), u"Archimedes' constant"_s, QString(), true, u"pi"_s});
-    entries.append({u"e"_s, formatValue(std::numbers::e), u"Euler's number"_s, QString(), true, u"e"_s});
+    entries.append({u"ans"_s, formatShort(m_env.variable(u"ans"_s)), u"The last result"_s, QString(), true, u"ans"_s});
+    entries.append({u"pi"_s, formatShort(num::pi()), u"Archimedes' constant"_s, QString(), true, u"pi"_s});
+    entries.append({u"e"_s, formatShort(num::e()), u"Euler's number"_s, QString(), true, u"e"_s});
     for (const QString &name : std::as_const(names)) {
         const int owner = m_sheet.ownerIndex(name);
         const int used = references.value(name);
@@ -806,14 +951,14 @@ void Calculator::refreshVariables()
             : used == 1                  ? u"Used in one place"_s
                                          : u"Used in %1 places"_s.arg(used);
         if (owner < 0) {
-            entries.append({name, formatValue(variables.value(name)), usedBy, QString(), false, name,
+            entries.append({name, formatShort(variables.value(name)), usedBy, QString(), false, name,
                             numberText(variables.value(name)), used});
             continue;
         }
         // Bound by an entry: editing it changes that entry.
         const Worksheet::Entry &entry = m_sheet.entries()[owner];
         const QString definedBy = u"Defined by %1"_s.arg(entry.name());
-        entries.append({name, entry.error.isEmpty() ? formatValue(m_sheet.valueOf(owner, name)) : entry.error,
+        entries.append({name, entry.error.isEmpty() ? formatShort(m_sheet.valueOf(owner, name)) : entry.error,
                         usedBy.isEmpty() ? definedBy : u"%1, %2"_s.arg(definedBy, usedBy.toLower()), QString(),
                         false, name, m_sheet.valueSource(owner), used});
     }
@@ -896,15 +1041,44 @@ namespace {
 
 // A vector as an array of its numbers, any other array as an array of
 // its rows.
+// A number a double holds exactly as a JSON number, as sessions always
+// had them; any other as its digits in a string.
+QJsonValue numberJson(const Number &x)
+{
+    const double d = num::toDouble(x);
+    if (num::isfinite(x) && Number(d) == x)
+        return d;
+    return num::exactText(x);
+}
+
+Number numberFromJson(const QJsonValue &json)
+{
+    Number x;
+    if (json.isString() && num::fromText(json.toString(), x))
+        return x;
+    return num::fromDouble(json.toDouble());
+}
+
 QJsonValue toJson(const Value &value)
 {
+    // Text, dates and cells as objects that say what they are.
+    if (value.isText())
+        return QJsonObject{{u"text"_s, value.text()}};
+    if (value.isDate())
+        return QJsonObject{{u"date"_s, num::exactText(value.seconds())}, {u"shown"_s, dateText(value.seconds())}};
+    if (value.isCell()) {
+        QJsonArray items;
+        for (const Value &item : value.cells())
+            items.append(toJson(item));
+        return QJsonObject{{u"cell"_s, items}, {u"rows"_s, value.rows()}};
+    }
     if (!value.isArray())
-        return value.at(0);
+        return numberJson(value.at(0));
     QJsonArray rows;
     for (qsizetype r = 0; r < value.rows(); ++r) {
         QJsonArray row;
         for (qsizetype c = 0; c < value.cols(); ++c)
-            row.append(value.at(r, c));
+            row.append(numberJson(value.at(r, c)));
         if (value.rows() == 1)
             return row;
         rows.append(row);
@@ -914,13 +1088,25 @@ QJsonValue toJson(const Value &value)
 
 Value fromJson(const QJsonValue &json)
 {
+    if (json.isObject()) {
+        const QJsonObject object = json.toObject();
+        if (object.contains(u"text"_s))
+            return Value::text(object.value(u"text"_s).toString());
+        if (object.contains(u"date"_s))
+            return Value::date(numberFromJson(object.value(u"date"_s)));
+        QList<Value> items;
+        for (const QJsonValue &item : object.value(u"cell"_s).toArray())
+            items.append(fromJson(item));
+        const qsizetype rows = std::max(1, object.value(u"rows"_s).toInt(1));
+        return items.size() % rows == 0 ? Value::cell(items, rows, items.size() / rows) : Value::cell(items);
+    }
     if (!json.isArray())
-        return json.toDouble();
+        return numberFromJson(json);
     const QJsonArray array = json.toArray();
     if (array.isEmpty() || !array.first().isArray()) {
         QList<Number> elements;
         for (const QJsonValue &element : array)
-            elements.append(element.toDouble());
+            elements.append(numberFromJson(element));
         return Value::vector(elements);
     }
     const qsizetype cols = array.first().toArray().size();
@@ -928,7 +1114,7 @@ Value fromJson(const QJsonValue &json)
     for (qsizetype r = 0; r < array.size(); ++r) {
         const QJsonArray row = array[r].toArray();
         for (qsizetype c = 0; c < cols; ++c)
-            elements[c * array.size() + r] = row.at(c).toDouble();
+            elements[c * array.size() + r] = numberFromJson(row.at(c));
     }
     return Value::matrix(array.size(), cols, elements);
 }

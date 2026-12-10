@@ -31,10 +31,22 @@ ListView {
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
 
+    // At the end, it stays there as rows grow, a grid of results say,
+    // until scrolled away from.
+    property bool followEnd: true
+
     function scrollToEnd() {
+        followEnd = true
         // After the delegate has its height.
         Qt.callLater(() => display.positionViewAtEnd())
     }
+
+    onMovementEnded: followEnd = atYEnd
+    onContentHeightChanged: if (followEnd && !editing) Qt.callLater(() => display.positionViewAtEnd())
+
+    // Entries made on another tab, the Algebra one say, come into view
+    // on coming back.
+    onVisibleChanged: if (visible && !editing) scrollToEnd()
 
     function edit(row: int) {
         editingRow = row
@@ -59,6 +71,7 @@ ListView {
         required property string expression
         required property string result
         required property var grid
+        required property var outputs
         required property string error
         required property int errorPosition
         required property bool isError
@@ -242,13 +255,62 @@ ListView {
                 wrapMode: Text.WordWrap
             }
 
+            // [V, D] = eig(A): each output under its name.
+            Column {
+                id: outputList
+                objectName: "outputList"
+                x: parent.width - width
+                width: Math.min(implicitWidth, parent.width)
+                spacing: 4
+                visible: row.outputs.length > 1 && !row.editing && !row.isError
+                opacity: row.replaced !== "" ? 0.6 : 1
+
+                Repeater {
+                    model: outputList.visible ? row.outputs : []
+                    delegate: Row {
+                        id: output
+                        required property var modelData
+                        anchors.right: parent.right
+                        spacing: 8
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: output.modelData.name + " ="
+                            font: display.resultFont
+                            color: Theme.expression
+                        }
+                        MatrixGrid {
+                            visible: output.modelData.grid.length > 0
+                            rows: visible ? output.modelData.grid : []
+                            font: display.resultFont
+                            color: Theme.result
+                        }
+                        Text {
+                            visible: output.modelData.grid.length === 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: output.modelData.result
+                            font: display.resultFont
+                            color: Theme.result
+                        }
+                        TapHandler {
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onTapped: (point, button) => {
+                                if (button === Qt.RightButton)
+                                    rowMenu.popup()
+                                else
+                                    display.insertRequested(output.modelData.name)
+                            }
+                        }
+                    }
+                }
+            }
+
             // A matrix or a column as a grid, at the right like a number.
             MatrixGrid {
                 id: resultGrid
                 objectName: "resultGrid"
                 x: parent.width - width
                 width: Math.min(implicitWidth, parent.width)
-                visible: row.grid.length > 0 && !row.editing && !row.isError
+                visible: row.grid.length > 0 && !row.editing && !row.isError && !outputList.visible
                 rows: visible ? row.grid : []
                 font: display.resultFont
                 color: Theme.result
@@ -270,7 +332,7 @@ ListView {
 
             Text {
                 id: resultText
-                visible: !resultGrid.visible
+                visible: !resultGrid.visible && !outputList.visible
                 width: parent.width
                 // While editing: what the change would give.
                 readonly property string pending: row.editing ? display.calculator.preview(editField.text) : ""

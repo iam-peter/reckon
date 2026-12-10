@@ -1,4 +1,5 @@
 #include "Colormap.h"
+#include "Math.h"
 
 #include <QHash>
 #include <QList>
@@ -46,10 +47,10 @@ bool exists(const QString &name)
 QColor at(const QString &name, double t)
 {
     const QList<QRgb> stops = maps().value(name, maps().value(u"viridis"_s));
-    if (!std::isfinite(t))
+    if (!num::isfinite(t))
         t = 0;
     t = std::clamp(t, 0.0, 1.0) * double(stops.size() - 1);
-    const qsizetype i = std::min<qsizetype>(qsizetype(std::floor(t)), stops.size() - 2);
+    const qsizetype i = std::min<qsizetype>(qsizetype(num::floor(t)), stops.size() - 2);
     const double f = t - double(i);
     const QColor a(stops[i]);
     const QColor b(stops[i + 1]);

@@ -2,6 +2,7 @@
 
 #include "Calculator.h"
 
+#include <QDateTime>
 
 #include <cmath>
 
@@ -12,12 +13,23 @@ namespace {
 // A number, a vector as an array, any other array as an array of rows.
 QJSValue toScript(QJSEngine *js, const Value &value)
 {
+    // Text as a string, a date as a Date, a cell as an array of its values.
+    if (value.isText())
+        return QJSValue(value.text());
+    if (value.isDate())
+        return js->toScriptValue(QDateTime::fromMSecsSinceEpoch(qint64(num::toDouble(value.seconds() * 1000))));
+    if (value.isCell()) {
+        QJSValue items = js->newArray(uint(value.size()));
+        for (qsizetype i = 0; i < value.size(); ++i)
+            items.setProperty(quint32(i), toScript(js, value.cellAt(i)));
+        return items;
+    }
     if (!value.isArray())
-        return QJSValue(value.at(0));
+        return QJSValue(num::toDouble(value.at(0)));
     auto row = [&](qsizetype r) {
         QJSValue array = js->newArray(uint(value.cols()));
         for (qsizetype c = 0; c < value.cols(); ++c)
-            array.setProperty(quint32(c), value.at(r, c));
+            array.setProperty(quint32(c), num::toDouble(value.at(r, c)));
         return array;
     };
     if (value.rows() == 1)
@@ -30,13 +42,23 @@ QJSValue toScript(QJSEngine *js, const Value &value)
 
 QVariant toVariant(const Value &value)
 {
+    if (value.isText())
+        return value.text();
+    if (value.isDate())
+        return QDateTime::fromMSecsSinceEpoch(qint64(num::toDouble(value.seconds() * 1000)));
+    if (value.isCell()) {
+        QVariantList items;
+        for (const Value &item : value.cells())
+            items.append(toVariant(item));
+        return items;
+    }
     if (!value.isArray())
-        return value.at(0);
+        return num::toDouble(value.at(0));
     QVariantList rows;
     for (qsizetype r = 0; r < value.rows(); ++r) {
         QVariantList row;
         for (qsizetype c = 0; c < value.cols(); ++c)
-            row.append(value.at(r, c));
+            row.append(num::toDouble(value.at(r, c)));
         rows.append(QVariant(row));
     }
     return value.rows() == 1 ? rows.value(0) : QVariant(rows);
@@ -54,12 +76,33 @@ Value fromScript(const QJSValue &value)
             const QJSValue element = array.property(quint32(i));
             if (!element.isNumber())
                 throw CalcError{u"A vector holds numbers only"_s};
-            elements.append(element.toNumber());
+            elements.append(num::fromDouble(element.toNumber()));
         }
         return elements;
     };
+    if (value.isString())
+        return Value::text(value.toString());
+    if (value.isDate())
+        return Value::date(num::fromDouble(value.toNumber()) / 1000);
     if (value.isArray()) {
         const int length = value.property(u"length"_s).toInt();
+        // Anything but numbers in it makes a cell.
+        bool numeric = true;
+        for (int i = 0; i < length && numeric; ++i) {
+            const QJSValue element = value.property(quint32(i));
+            numeric = element.isNumber() || element.isBool() || element.isArray();
+            if (element.isArray()) {
+                const int inner = element.property(u"length"_s).toInt();
+                for (int k = 0; k < inner && numeric; ++k)
+                    numeric = element.property(quint32(k)).isNumber() || element.property(quint32(k)).isBool();
+            }
+        }
+        if (!numeric) {
+            QList<Value> items;
+            for (int i = 0; i < length; ++i)
+                items.append(fromScript(value.property(quint32(i))));
+            return Value::cell(items);
+        }
         if (length == 0 || !value.property(0).isArray())
             return Value::vector(numbers(value));
         QList<QList<Number>> rows;
@@ -79,8 +122,8 @@ Value fromScript(const QJSValue &value)
         return Value::matrix(length, cols, std::move(elements));
     }
     if (!value.isNumber() && !value.isBool())
-        throw CalcError{u"Expected a number or an array of numbers"_s};
-    return value.toNumber();
+        throw CalcError{u"Expected a number, text, a date or an array"_s};
+    return num::fromDouble(value.toNumber());
 }
 
 const QString PlottingFile = u"reckon-plotting.js"_s;
@@ -402,14 +445,14 @@ void ScriptApi::define(const QString &name, const QJSValue &function, int arity)
     }
     script.call = [function, name](const QList<Number> &arguments) mutable {
         QJSValueList values;
-        for (Number argument : arguments)
-            values.append(argument);
+        for (const Number &argument : arguments)
+            values.append(num::toDouble(argument));
         const QJSValue result = function.call(values);
         if (result.isError())
             throw CalcError{u"%1: %2"_s.arg(name, result.toString())};
         if (!result.isNumber())
             throw CalcError{u"%1 did not return a number"_s.arg(name)};
-        return result.toNumber();
+        return num::fromDouble(result.toNumber());
     };
     m_calculator->environment().defineScriptFunction(name, script);
     m_calculator->namesChanged({name});

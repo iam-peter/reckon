@@ -52,6 +52,9 @@ struct Statement
     // `outputNames`, where ~ takes none. `targets` has the others.
     std::function<QList<Value>(Environment &)> outputs;
     QStringList outputNames;
+    // for, while, if … end: `outputs` runs it and gives each name it
+    // assigns, which the history takes from the entries before it first.
+    bool block = false;
 
     bool isDefinition() const { return !functionName.isEmpty(); }
     bool isMultiple() const { return bool(outputs); }

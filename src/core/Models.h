@@ -23,6 +23,17 @@ struct HistoryEntry
     QString replaced;
     // Goes up whenever a change elsewhere changed the result.
     int revision = 0;
+    // [V, D] = eig(A): each output, named, as `result` and `grid` have the
+    // first; empty for one result.
+    struct Output
+    {
+        QString name;
+        Value value;
+        QString result;
+        QList<QStringList> grid;
+        bool operator==(const Output &) const = default;
+    };
+    QList<Output> outputs;
 
     bool operator==(const HistoryEntry &) const = default;
 };
@@ -37,7 +48,7 @@ class HistoryModel : public QAbstractListModel
 public:
     enum Role {
         ExpressionRole = Qt::UserRole + 1, ValueRole, ResultRole, ErrorRole, ErrorPositionRole, IsErrorRole,
-        NameRole, IsDefinitionRole, ReplacedRole, RevisionRole, GridRole,
+        NameRole, IsDefinitionRole, ReplacedRole, RevisionRole, GridRole, OutputsRole,
     };
 
     using QAbstractListModel::QAbstractListModel;

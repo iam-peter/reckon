@@ -9,6 +9,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 enum class AngleUnit { Radians, Degrees };
@@ -86,6 +87,18 @@ public:
     void removeFunction(const QString &name) { m_userFunctions.remove(name); }
     void clearFunctions() { m_userFunctions.clear(); }
     const QHash<QString, UserFunction> &userFunctions() const { return m_userFunctions; }
+    // A user's function by its name, the history's or one defined
+    // otherwise; nothing for any other name.
+    std::optional<UserFunction> userFunction(const QString &name) const
+    {
+        if (m_scope && m_scope->owns(name)) {
+            if (!m_scope->isFunction(name))
+                return std::nullopt;
+            return m_scope->function(name, -1);
+        }
+        const auto it = m_userFunctions.constFind(name);
+        return it == m_userFunctions.cend() ? std::nullopt : std::optional<UserFunction>(*it);
+    }
 
     void defineScriptFunction(const QString &name, const ScriptFunction &function);
     void removeScriptFunction(const QString &name) { m_scriptFunctions.remove(name); }
@@ -108,7 +121,6 @@ public:
 
     // Evaluates `expr` with `name` bound to `value`, hiding any variable
     // of that name: the graph samples y = f(x) this way.
-    Value evaluateWith(const ExprPtr &expr, const QString &name, Number value);
     Value evaluateWith(const ExprPtr &expr, const QString &name, const Value &value);
     // With several names at once: x and y for an implicit curve.
     Value evaluateWith(const ExprPtr &expr, const QHash<QString, Value> &values);
@@ -118,7 +130,16 @@ public:
     Number fromRadians(Number radians) const;
 
     // Bitwise operators work on integers; anything else is an error.
-    static qint64 toInteger(Number value, int position = -1);
+    // A whole number from -2^63 up to 2^64 as a 64-bit word, two's
+    // complement for the negative ones, and the number a word stands for.
+    struct Word
+    {
+        quint64 bits = 0;
+        bool negative = false;
+    };
+    static Word toWord(const Number &value, int position = -1);
+    static Number fromWord(quint64 bits, bool asSigned);
+    static qint64 toInteger(const Number &value, int position = -1);
 
     // The history's names, looked up before the environment's own.
     BindingScope *scope() const { return m_scope; }
@@ -126,6 +147,23 @@ public:
     // The history evaluates an entry with the frames of a call that asked
     // for its value set aside, so parameters never leak into it.
     QList<QHash<QString, Value>> takeFrames() { return std::exchange(m_frames, {}); }
+    // The frame of a block, for k = 1:3 … end, which its assignments
+    // go into; set() assigns in the innermost frame.
+    void pushFrame(QHash<QString, Value> frame = {}) { m_frames.append(std::move(frame)); }
+    QHash<QString, Value> popFrame() { return m_frames.takeLast(); }
+    void setLocal(const QString &name, const Value &value) { m_frames.last().insert(name, value); }
+    // A name's value in the frames, or among the variables; not what the
+    // history binds.
+    std::optional<Value> localValue(const QString &name) const
+    {
+        for (auto frame = m_frames.crbegin(); frame != m_frames.crend(); ++frame) {
+            if (const auto it = frame->constFind(name); it != frame->cend())
+                return *it;
+        }
+        if (const auto it = m_variables.constFind(name); it != m_variables.cend() && !(m_scope && m_scope->owns(name)))
+            return *it;
+        return std::nullopt;
+    }
     void restoreFrames(QList<QHash<QString, Value>> frames) { m_frames = std::move(frames); }
 
 private:

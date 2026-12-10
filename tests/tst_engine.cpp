@@ -15,7 +15,10 @@ class TestEngine : public QObject
 
     Environment env;
 
-    Number eval(const QString &text) { return value(text).number(); }
+    // As a double, which QCOMPARE compares to a few digits; exact() keeps
+    // all of them.
+    double eval(const QString &text) { return num::toDouble(value(text).number()); }
+    Number exact(const QString &text) { return value(text).number(); }
 
     Value value(const QString &text) { return parseStatement(text, env.callPredicate()).expr->evaluate(env); }
 
@@ -150,7 +153,7 @@ private slots:
         QCOMPARE(eval(u"5!"_s), 120.0);
         QCOMPARE(eval(u"3!!"_s), 720.0);
         QCOMPARE(eval(u"0!"_s), 1.0);
-        QVERIFY(std::fabs(eval(u"0.5!"_s) - std::sqrt(std::numbers::pi) / 2) < 1e-12);
+        QVERIFY(num::fabs(eval(u"0.5!"_s) - num::sqrt(std::numbers::pi) / 2) < 1e-12);
         QCOMPARE(errorOf(u"(-1)!"_s), u"Factorial of a negative integer"_s);
     }
 
@@ -164,6 +167,30 @@ private slots:
         QCOMPARE(eval(u"~0"_s), -1.0);
         QCOMPARE(eval(u"not 5"_s), -6.0);
         QCOMPARE(errorOf(u"1.5 and 1"_s), u"Bitwise operations need integers"_s);
+        // All 64 bits, exactly, where doubles stopped at 2^53.
+        QCOMPARE(exact(u"0xffffffffffffffff and 0xff00000000000001"_s), num::fromText("18374686479671623681"));
+        QCOMPARE(exact(u"1 << 63"_s), num::fromText("9223372036854775808"));
+        QCOMPARE(exact(u"(2^53 + 1) xor 1"_s), num::fromText("9007199254740992"));
+        QCOMPARE(exact(u"-1 >> 4"_s), Number(-1));
+        QCOMPARE(exact(u"~0xffffffffffffffff"_s), Number(0));
+        QCOMPARE(errorOf(u"2^64 or 1"_s), u"Bitwise operations need integers from -2^63 up to 2^64"_s);
+    }
+
+    void precision()
+    {
+        // Decimals as written: 0.1 is a tenth.
+        QCOMPARE(exact(u"0.1 + 0.2 == 0.3"_s), Number(1));
+        QCOMPARE(exact(u"1 - 0.9"_s), num::fromText("0.1"));
+        // Whole numbers far past 2^53, and 50 digits of pi.
+        QCOMPARE(exact(u"2^100"_s), num::fromText("1267650600228229401496703205376"));
+        QCOMPARE(exact(u"25!"_s), num::fromText("15511210043330985984000000"));
+        QCOMPARE(num::exactText(exact(u"pi"_s)).left(52), u"3.14159265358979323846264338327950288419716939937510"_s);
+        QCOMPARE(num::exactText(exact(u"sqrt(2)"_s)).left(43), u"1.41421356237309504880168872420969807856967"_s);
+        // What the digits of pi leave over is no result: sin(pi) is 0.
+        QCOMPARE(exact(u"sin(pi)"_s), Number(0));
+        QCOMPARE(exact(u"cos(pi / 2)"_s), Number(0));
+        QCOMPARE(exact(u"tan(3 pi)"_s), Number(0));
+        QCOMPARE(exact(u"sin(1e-70)"_s), num::fromText("1e-70"));
     }
 
     void variablesAndAssignment()
@@ -235,11 +262,11 @@ private slots:
 
     void angleUnits()
     {
-        QVERIFY(std::fabs(eval(u"sin(pi / 2)"_s) - 1) < 1e-12);
+        QVERIFY(num::fabs(eval(u"sin(pi / 2)"_s) - 1) < 1e-12);
         env.angleUnit = AngleUnit::Degrees;
-        QVERIFY(std::fabs(eval(u"sin(90)"_s) - 1) < 1e-12);
-        QVERIFY(std::fabs(eval(u"acos(0)"_s) - 90) < 1e-12);
-        QVERIFY(std::fabs(eval(u"atan2(1, 1)"_s) - 45) < 1e-12);
+        QVERIFY(num::fabs(eval(u"sin(90)"_s) - 1) < 1e-12);
+        QVERIFY(num::fabs(eval(u"acos(0)"_s) - 90) < 1e-12);
+        QVERIFY(num::fabs(eval(u"atan2(1, 1)"_s) - 45) < 1e-12);
     }
 
     void errors()
@@ -292,12 +319,12 @@ private slots:
         QCOMPARE(vec(u"(1:4) > 2"_s), (L{0, 0, 1, 1}));
         QCOMPARE(vec(u"(1:4) mod 2"_s), (L{1, 0, 1, 0}));
         // Division by zero in a vector is Inf, as in MATLAB.
-        QVERIFY(std::isinf(vec(u"1 ./ [0 1]"_s).first()));
+        QVERIFY(num::isinf(vec(u"1 ./ [0 1]"_s).first()));
         QCOMPARE(errorOf(u"1 / 0"_s), u"Division by zero"_s);
         // Functions: each element, or all of them as the arguments.
         QCOMPARE(vec(u"abs([-1 2])"_s), (L{1, 2}));
         QCOMPARE(vec(u"atan2([0 1], 1)"_s).size(), 2);
-        QVERIFY(std::isnan(vec(u"sqrt([-1 4])"_s).first()));
+        QVERIFY(num::isnan(vec(u"sqrt([-1 4])"_s).first()));
         QCOMPARE(eval(u"sum(1:10)"_s), 55.0);
         QCOMPARE(eval(u"max([3 9 2], 4)"_s), 9.0);
         QCOMPARE(eval(u"mean([1 2 3 6])"_s), 3.0);
@@ -351,7 +378,7 @@ private slots:
         // Values side by side still go together.
         QCOMPARE(eval(u"max([3 9 2], 4)"_s), 9.0);
         QCOMPARE(eval(u"sum(1, 2, 3)"_s), 6.0);
-        QCOMPARE(eval(u"std([2 4 4 4 5 5 7 9])"_s), std::sqrt(32.0 / 7));
+        QCOMPARE(eval(u"std([2 4 4 4 5 5 7 9])"_s), num::sqrt(32.0 / 7));
         QCOMPARE(eval(u"stddev([2 4 4 4 5 5 7 9])"_s), 2.0);
         QCOMPARE(eval(u"var([1 2 3 4])"_s), 5.0 / 3);
         QCOMPARE(value(u"any([0 0; 0 1])"_s).source(), u"[0, 1]"_s);
@@ -370,14 +397,14 @@ private slots:
     {
         auto close = [this](const QString &text, Number expected, Number tolerance = 1e-9) {
             const Number got = eval(text);
-            if (std::fabs(got - expected) > tolerance)
-                qWarning("%s gave %.17g, not %.17g", qPrintable(text), got, expected);
-            return std::fabs(got - expected) <= tolerance;
+            if (num::fabs(got - expected) > tolerance)
+                qWarning("%s gave %.17g, not %.17g", qPrintable(text), num::toDouble(got), num::toDouble(expected));
+            return num::fabs(got - expected) <= tolerance;
         };
         QVERIFY(close(u"integral(@(x) x^2, 0, 3)"_s, 9));
         QVERIFY(close(u"integral(sin, 0, pi)"_s, 2));
         QVERIFY(close(u"integral(@sin, pi, 0)"_s, -2));
-        QVERIFY(close(u"integral(@(t) exp(-t^2), -5, 5)"_s, std::sqrt(std::numbers::pi), 1e-9));
+        QVERIFY(close(u"integral(@(t) exp(-t^2), -5, 5)"_s, num::sqrt(std::numbers::pi), 1e-9));
         QVERIFY(close(u"integral(@(x) sqrt(x), 0, 1)"_s, 2.0 / 3, 1e-8));
         const Statement cube = parseStatement(u"g(x) = x^3"_s);
         env.defineFunction(u"g"_s, {cube.parameters, cube.expr, cube.bodySource});
@@ -385,7 +412,7 @@ private slots:
         env.setVariable(u"k"_s, 3);
         QVERIFY(close(u"integral(@(x) k x, 0, 2)"_s, 6));
         QVERIFY(close(u"fzero(@(x) cos(x) - x, 1)"_s, 0.739085133215160641655312, 1e-12));
-        QVERIFY(close(u"fzero(@(x) x^2 - 2, [0, 2])"_s, std::sqrt(2.0), 1e-12));
+        QVERIFY(close(u"fzero(@(x) x^2 - 2, [0, 2])"_s, num::sqrt(2.0), 1e-12));
         QVERIFY(close(u"fzero(g, 0.5)"_s, 0, 1e-6));
         QCOMPARE(errorOf(u"fzero(@(x) x^2 + 1, [0, 1])"_s), u"fzero needs the function to change sign between 0 and 1"_s);
         QCOMPARE(errorOf(u"integral(2, 0, 1)"_s), u"integral needs a function first: integral(f, …) or integral(@(x) x^2, …)"_s);
@@ -404,7 +431,7 @@ private slots:
         QCOMPARE(value(u"roots([1 0 0])"_s).source(), u"[0; 0]"_s);
         QCOMPARE(errorOf(u"roots([1 0 1])"_s), u"The polynomial has complex roots, which reckon cannot show"_s);
         QCOMPARE(value(u"interp1([1 2 3], [10 20 40], [1.5 2.5])"_s).source(), u"[15, 30]"_s);
-        QVERIFY(std::isnan(eval(u"interp1([1 2], [1 2], 5)"_s)));
+        QVERIFY(num::isnan(eval(u"interp1([1 2], [1 2], 5)"_s)));
         QCOMPARE(eval(u"trapz([1 2 3])"_s), 4.0);
         QCOMPARE(eval(u"trapz([0 2], [1 3])"_s), 4.0);
     }
@@ -417,7 +444,7 @@ private slots:
             if (a.rows() != b.rows() || a.cols() != b.cols())
                 return false;
             for (qsizetype i = 0; i < a.size(); ++i) {
-                if (std::fabs(a.at(i) - b.at(i)) > 1e-9)
+                if (num::fabs(a.at(i) - b.at(i)) > 1e-9)
                     return false;
             }
             return true;
@@ -467,8 +494,8 @@ private slots:
         QCOMPARE(value(u"null(eye(2))"_s).sizeText(), u"2×0"_s);
         QVERIFY(near(u"pinv(B) * B"_s, u"eye(2)"_s));
         QVERIFY(near(u"pinv([1 2; 2 4])"_s, u"[1 2; 2 4] / 25"_s));
-        QVERIFY(std::fabs(eval(u"cond([1 0; 0 100])"_s) - 100) < 1e-9);
-        QVERIFY(std::isinf(eval(u"cond([1 2; 2 4])"_s)));
+        QVERIFY(num::fabs(eval(u"cond([1 0; 0 100])"_s) - 100) < 1e-9);
+        QVERIFY(num::isinf(eval(u"cond([1 2; 2 4])"_s)));
         QCOMPARE(value(u"kron([1 2], [1; 10])"_s).source(), u"[1, 2; 10, 20]"_s);
         QVERIFY(near(u"expm([0 0; 0 1])"_s, u"[1 0; 0 e]"_s));
         QVERIFY(near(u"expm([0 -pi; pi 0])"_s, u"-eye(2)"_s));
@@ -498,7 +525,7 @@ private slots:
         QCOMPARE(value(u"[1 2; 3 4]^2"_s).source(), u"[7, 10; 15, 22]"_s);
         QCOMPARE(value(u"[1 2; 3 4].^2"_s).source(), u"[1, 4; 9, 16]"_s);
         QCOMPARE(value(u"[2 0; 0 4]^-1"_s).source(), u"[0.5, 0; 0, 0.25]"_s);
-        QCOMPARE(value(u"[2 1; 1 3] \\ [3; 5]"_s).source(), u"[0.80000000000000004; 1.3999999999999999]"_s);
+        QCOMPARE(value(u"[2 1; 1 3] \\ [3; 5]"_s).source(), u"[0.8; 1.4]"_s);
         QCOMPARE(value(u"[4 6] / [2 0; 0 3]"_s).source(), u"[2, 2]"_s);
         QCOMPARE(value(u"[2 0; 0 4] + 1"_s).source(), u"[3, 1; 1, 5]"_s);
         QCOMPARE(value(u"2 \\ [4 6]"_s).source(), u"[2, 3]"_s);
@@ -543,11 +570,11 @@ private slots:
         QCOMPARE(value(u"eig([2 0; 0 3])"_s).source(), u"[2; 3]"_s);
         const Value eigen = value(u"eig([4 1; 2 3])"_s);
         QCOMPARE(eigen.size(), 2);
-        QVERIFY(std::fabs(eigen.at(0) - 2) < 1e-12 && std::fabs(eigen.at(1) - 5) < 1e-12);
+        QVERIFY(num::fabs(eigen.at(0) - 2) < 1e-12 && num::fabs(eigen.at(1) - 5) < 1e-12);
         const Value bigger = value(u"eig([2 -1 0; -1 2 -1; 0 -1 2])"_s);
-        QVERIFY(std::fabs(bigger.at(0) - (2 - std::sqrt(2.0))) < 1e-12);
+        QVERIFY(num::fabs(bigger.at(0) - (2 - num::sqrt(2.0))) < 1e-12);
         const Value general = value(u"eig([1 2 3; 0 4 5; 0 0 6])"_s);
-        QVERIFY(std::fabs(general.at(2) - 6) < 1e-10);
+        QVERIFY(num::fabs(general.at(2) - 6) < 1e-10);
         QCOMPARE(value(u"eye(2)"_s).source(), u"[1, 0; 0, 1]"_s);
         QCOMPARE(shape(u"zeros(2, 3)"_s), u"2×3"_s);
         QCOMPARE(shape(u"ones(3)"_s), u"3×3"_s);

@@ -1,5 +1,8 @@
 #include "Functions.h"
 
+#include <boost/math/quadrature/gauss_kronrod.hpp>
+#include <boost/math/quadrature/tanh_sinh.hpp>
+
 #include "Environment.h"
 #include "Linear.h"
 
@@ -19,7 +22,7 @@ using Args = QList<Number>;
 
 Number checked(Number result, const char *what)
 {
-    if (std::isnan(result))
+    if (num::isnan(result))
         throw CalcError{u"%1 is not defined here"_s.arg(QLatin1StringView(what))};
     return result;
 }
@@ -31,7 +34,7 @@ Number nth(const Args &args, int i, Number fallback)
 
 Number integerArg(Number value, const char *what)
 {
-    if (!std::isfinite(value) || std::floor(value) != value)
+    if (!num::isfinite(value) || num::floor(value) != value)
         throw CalcError{u"%1 needs integers"_s.arg(QLatin1StringView(what))};
     return value;
 }
@@ -137,72 +140,58 @@ int naturalDimension(const Value &a)
 
 using Function = std::function<Number(Number)>;
 
-// f between a and b by adaptive Gauss-Kronrod: 7 Gauss points checked
-// against 15 Kronrod points, the intervals that disagree most halved
-// until they agree, as QUADPACK's QAG does.
+// A result good to `error` rounded to the digits it is good for, so
+// that 50 digits do not show what the method could not tell.
+Number roundedTo(const Number &value, const Number &error)
+{
+    if (value == 0 || !(error > 0) || !num::isfinite(error))
+        return value;
+    const int digits = int(num::toDouble(num::floor(num::log10(num::fabs(value) / error))));
+    if (digits >= 55)
+        return value;
+    Number rounded;
+    num::fromText(num::toText(value, 'e', std::max(digits, 1) - 1), rounded);
+    return rounded;
+}
+
+// f between a and b by tanh-sinh quadrature, which crowds its points
+// towards the ends so that a singularity there, as sqrt has at 0, does
+// not slow it, and which gets to all the digits in a few hundred steps.
+// Where it gives up, adaptive Gauss-Kronrod as QUADPACK's QAG has it.
 Number integrate(const Function &f, Number a, Number b)
 {
-    static constexpr Number nodes[8] = {0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
-                                        0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
-                                        0.586087235467691130294144845693013, 0.405845151377397166906606412076961,
-                                        0.207784955007898467600689403773245, 0.0};
-    static constexpr Number kronrod[8] = {0.022935322010529224963732008058970, 0.063092092629978553290700663189204,
-                                          0.104790010322250183839876322541518, 0.140653259715525918745189590510238,
-                                          0.169004726639267902826583426598550, 0.190350578064785409913256402421014,
-                                          0.204432940075298892414161999234649, 0.209482141084727828012999174891714};
-    static constexpr Number gauss[4] = {0.129484966168869693270611432679082, 0.279705391489276667901467771423780,
-                                        0.381830050505118944950369775488975, 0.417959183673469387755102040816327};
-    struct Piece
-    {
-        Number from, to, value, error;
-    };
-    auto rule = [&f](Number from, Number to) {
-        const Number middle = (from + to) / 2;
-        const Number half = (to - from) / 2;
-        const Number centre = f(middle);
-        Number k = centre * kronrod[7];
-        Number g = centre * gauss[3];
-        for (int i = 0; i < 7; ++i) {
-            const Number left = f(middle - half * nodes[i]);
-            const Number right = f(middle + half * nodes[i]);
-            if (!std::isfinite(left) || !std::isfinite(right))
-                throw CalcError{u"integral met a value that is not finite between %1 and %2"_s.arg(from).arg(to)};
-            k += kronrod[i] * (left + right);
-            if (i % 2 == 1)
-                g += gauss[i / 2] * (left + right);
-        }
-        if (!std::isfinite(centre))
-            throw CalcError{u"integral met a value that is not finite at %1"_s.arg(middle)};
-        return Piece{from, to, k * half, std::fabs((k - g) * half)};
-    };
     if (a == b)
         return 0;
-    if (!std::isfinite(a) || !std::isfinite(b))
-        throw CalcError{u"integral needs finite limits"_s};
-    QList<Piece> pieces{rule(a, b)};
-    for (int round = 0; round < 2000; ++round) {
-        Number total = 0;
-        Number error = 0;
-        qsizetype worst = 0;
-        for (qsizetype i = 0; i < pieces.size(); ++i) {
-            total += pieces[i].value;
-            error += pieces[i].error;
-            if (pieces[i].error > pieces[worst].error)
-                worst = i;
-        }
-        if (error <= std::max(1e-10, 1e-10 * std::fabs(total)))
-            return total;
-        const Piece piece = pieces.takeAt(worst);
-        const Number middle = (piece.from + piece.to) / 2;
-        if (middle == piece.from || middle == piece.to)
-            return total; // as fine as doubles go
-        pieces.append(rule(piece.from, middle));
-        pieces.append(rule(middle, piece.to));
+    if (num::isnan(a) || num::isnan(b))
+        throw CalcError{u"integral needs limits that are numbers"_s};
+    if (a > b)
+        return -integrate(f, b, a);
+    auto finite = [&f](const Number &x) {
+        const Number y = f(x);
+        if (!num::isfinite(y))
+            throw CalcError{u"integral met a value that is not finite at %1"_s.arg(num::shortText(x))};
+        return y;
+    };
+    static const Number tolerance = num::fromText("1e-40");
+    Number error = 0;
+    try {
+        static const boost::math::quadrature::tanh_sinh<Number> tanhSinh;
+        const Number value = tanhSinh.integrate(finite, a, b, tolerance, &error);
+        if (num::isfinite(value) && error <= num::fromText("1e-20") * std::max<Number>(num::fabs(value), 1))
+            return roundedTo(value, error);
+    } catch (const CalcError &) {
+        // Perhaps only at a point tanh-sinh came too close to.
+    } catch (const std::exception &) {
     }
-    Number total = 0;
-    for (const Piece &piece : std::as_const(pieces))
-        total += piece.value;
-    return total;
+    try {
+        const Number value = boost::math::quadrature::gauss_kronrod<Number, 15>::integrate(finite, a, b, 20, tolerance,
+                                                                                         &error);
+        return roundedTo(value, error);
+    } catch (const CalcError &) {
+        throw;
+    } catch (const std::exception &e) {
+        throw CalcError{u"integral: %1"_s.arg(QString::fromLatin1(e.what()))};
+    }
 }
 
 // A zero of f between a and b, where f changes sign, by Brent's method.
@@ -219,7 +208,7 @@ Number brent(const Function &f, Number a, Number b, Number fa, Number fb)
             fc = fa;
             d = e = b - a;
         }
-        if (std::fabs(fc) < std::fabs(fb)) {
+        if (num::fabs(fc) < num::fabs(fb)) {
             a = b;
             b = c;
             c = a;
@@ -227,11 +216,11 @@ Number brent(const Function &f, Number a, Number b, Number fa, Number fb)
             fb = fc;
             fc = fa;
         }
-        const Number tolerance = 2 * std::numeric_limits<Number>::epsilon() * std::fabs(b) + 1e-300;
+        const Number tolerance = 2 * std::numeric_limits<Number>::epsilon() * num::fabs(b) + 1e-300;
         const Number m = (c - b) / 2;
-        if (std::fabs(m) <= tolerance || fb == 0)
+        if (num::fabs(m) <= tolerance || fb == 0)
             return b;
-        if (std::fabs(e) >= tolerance && std::fabs(fa) > std::fabs(fb)) {
+        if (num::fabs(e) >= tolerance && num::fabs(fa) > num::fabs(fb)) {
             Number p, q, r;
             const Number s = fb / fa;
             if (a == c) {
@@ -247,7 +236,7 @@ Number brent(const Function &f, Number a, Number b, Number fa, Number fb)
                 q = -q;
             else
                 p = -p;
-            if (2 * p < std::min(3 * m * q - std::fabs(tolerance * q), std::fabs(e * q))) {
+            if (2 * p < std::min(3 * m * q - num::fabs(tolerance * q), num::fabs(e * q))) {
                 e = d;
                 d = p / q;
             } else {
@@ -258,12 +247,255 @@ Number brent(const Function &f, Number a, Number b, Number fa, Number fb)
         }
         a = b;
         fa = fb;
-        b += std::fabs(d) > tolerance ? d : (m > 0 ? tolerance : -tolerance);
+        b += num::fabs(d) > tolerance ? d : (m > 0 ? tolerance : -tolerance);
         fb = f(b);
-        if (!std::isfinite(fb))
-            throw CalcError{u"fzero met a value that is not finite at %1"_s.arg(b)};
+        if (!num::isfinite(fb))
+            throw CalcError{u"fzero met a value that is not finite at %1"_s.arg(num::shortText(b))};
     }
     return b;
+}
+
+// The n-th derivative of f at x: central differences for steps going
+// down, extrapolated to a step of 0 as Ridders has it, rounded to the
+// digits the extrapolation agrees on.
+Number differentiate(const Function &f, const Number &x, int n)
+{
+    auto difference = [&](const Number &h) {
+        Number sum = 0;
+        Number binomial = 1;
+        for (int k = 0; k <= n; ++k) {
+            const Number value = f(x + (Number(n) / 2 - k) * h);
+            sum += k % 2 == 0 ? binomial * value : -binomial * value;
+            binomial = binomial * (n - k) / (k + 1);
+        }
+        return sum / num::pow(h, Number(n));
+    };
+    constexpr int Levels = 14;
+    const Number shrink = Number(1.6);
+    const Number shrink2 = shrink * shrink;
+    Number h = Number(n == 1 ? 0.1 : 0.5) * std::max(Number(1), num::abs(x));
+    std::vector<std::vector<Number>> a(Levels, std::vector<Number>(Levels));
+    a[0][0] = difference(h);
+    Number best = a[0][0];
+    Number error = num::infinity();
+    for (int i = 1; i < Levels; ++i) {
+        h /= shrink;
+        a[0][i] = difference(h);
+        Number factor = shrink2;
+        for (int j = 1; j <= i; ++j) {
+            a[j][i] = (a[j - 1][i] * factor - a[j - 1][i - 1]) / (factor - 1);
+            factor *= shrink2;
+            const Number e = std::max(num::abs(a[j][i] - a[j - 1][i]), num::abs(a[j][i] - a[j - 1][i - 1]));
+            if (e <= error) {
+                error = e;
+                best = a[j][i];
+            }
+        }
+        if (num::abs(a[i][i] - a[i - 1][i - 1]) >= 2 * error)
+            break;
+    }
+    if (!num::isfinite(best))
+        throw CalcError{u"The derivative is not finite there"_s};
+    return roundedTo(best, error);
+}
+
+using ValueFunction = FunctionInfo::ValueFunction;
+
+// A list of numbers as f takes it: a number for one, else a column.
+Value stateValue(const QList<Number> &y)
+{
+    return y.size() == 1 ? Value(y.first()) : Value::column(y);
+}
+
+QList<Number> numbersOf(const Value &value, qsizetype size, const char *what)
+{
+    if (!value.isNumeric() || value.hasUnit() || value.size() != size)
+        throw CalcError{u"%1 needs the function to give %2 numbers, not %3"_s.arg(QLatin1StringView(what))
+                            .arg(size)
+                            .arg(value.isNumeric() ? QString::number(value.size()) : value.kindName())};
+    return value.elements();
+}
+
+// y' = f(t, y) from y(t0) = y0 over the times in `span` by the
+// Runge-Kutta pair of Dormand and Prince, its steps fitted to keep the
+// error under 1e-10 of y. With two times, each step taken; with more,
+// y at those times.
+QList<Value> solveOde(const ValueFunction &f, const Value &span, const Value &start, int count)
+{
+    if (!span.isNumeric() || span.size() < 2 || (span.isArray() && !span.isVector()))
+        throw CalcError{u"ode45 needs the times as a vector, [t0 t1]"_s};
+    QList<Number> times = span.elements();
+    const Number direction = times.last() > times.first() ? 1 : -1;
+    for (qsizetype i = 1; i < times.size(); ++i) {
+        if ((times[i] - times[i - 1]) * direction <= 0)
+            throw CalcError{u"ode45 needs the times in order, each a step further"_s};
+    }
+    if (!start.isNumeric() || start.isEmpty() || (start.isArray() && !start.isVector()))
+        throw CalcError{u"ode45 needs y0 as a number or a vector"_s};
+    num::Approximate fast;
+    QList<Number> y = start.elements();
+    const qsizetype m = y.size();
+    auto derivative = [&](const Number &t, const QList<Number> &state) {
+        return numbersOf(f({Value(t), stateValue(state)}), m, "ode45");
+    };
+    static const double c[7] = {0, 1.0 / 5, 3.0 / 10, 4.0 / 5, 8.0 / 9, 1, 1};
+    static const double a[7][6] = {
+        {},
+        {1.0 / 5},
+        {3.0 / 40, 9.0 / 40},
+        {44.0 / 45, -56.0 / 15, 32.0 / 9},
+        {19372.0 / 6561, -25360.0 / 2187, 64448.0 / 6561, -212.0 / 729},
+        {9017.0 / 3168, -355.0 / 33, 46732.0 / 5247, 49.0 / 176, -5103.0 / 18656},
+        {35.0 / 384, 0, 500.0 / 1113, 125.0 / 192, -2187.0 / 6784, 11.0 / 84},
+    };
+    // The fifth-order weights are a's last row; these less the fourth-
+    // order ones give the error.
+    static const double e[7] = {71.0 / 57600, 0, -71.0 / 16695, 71.0 / 1920, -17253.0 / 339200, 22.0 / 525,
+                                -1.0 / 40};
+    const Number relative = Number(1e-10);
+    const Number absolute = Number(1e-12);
+    QList<Number> ts = {times.first()};
+    QList<QList<Number>> ys = {y};
+    const bool everyStep = times.size() == 2;
+    Number t = times.first();
+    Number h = (times.last() - times.first()) / 100;
+    QList<Number> k0 = derivative(t, y);
+    int steps = 0;
+    for (qsizetype target = 1; target < times.size(); ++target) {
+        const Number end = times[target];
+        while ((end - t) * direction > 0) {
+            if (++steps > 200000)
+                throw CalcError{u"ode45 took too many steps: is the problem stiff?"_s};
+            if ((t + h - end) * direction > 0)
+                h = end - t;
+            QList<QList<Number>> k = {k0};
+            for (int s = 1; s < 7; ++s) {
+                QList<Number> state = y;
+                for (qsizetype i = 0; i < m; ++i)
+                    for (int j = 0; j < s; ++j)
+                        state[i] += h * Number(a[s][j]) * k[j][i];
+                k.append(derivative(t + Number(c[s]) * h, state));
+            }
+            QList<Number> next = y;
+            Number error = 0;
+            for (qsizetype i = 0; i < m; ++i) {
+                Number sum = 0;
+                for (int j = 0; j < 6; ++j)
+                    sum += Number(a[6][j]) * k[j][i];
+                next[i] = y[i] + h * sum;
+                Number estimate = 0;
+                for (int j = 0; j < 7; ++j)
+                    estimate += Number(e[j]) * k[j][i];
+                const Number scale = absolute + relative * std::max(num::abs(y[i]), num::abs(next[i]));
+                error = std::max(error, num::abs(h * estimate) / scale);
+            }
+            if (!num::isfinite(error))
+                throw CalcError{u"ode45 met a value that is not finite at t = %1"_s.arg(num::shortText(t))};
+            const double factor = error == 0 ? 5 : std::clamp(0.9 * std::pow(num::toDouble(error), -0.2), 0.2, 5.0);
+            if (error <= 1) {
+                t += h;
+                y = next;
+                k0 = k[6];
+                if (everyStep || t == end) {
+                    ts.append(t);
+                    ys.append(y);
+                }
+            }
+            h *= Number(factor);
+            if (num::abs(h) < num::abs(t) * Number(1e-14) + Number(1e-300))
+                throw CalcError{u"ode45 cannot go on past t = %1"_s.arg(num::shortText(t))};
+        }
+    }
+    QList<Number> elements;
+    for (qsizetype i = 0; i < m; ++i)
+        for (const QList<Number> &row : std::as_const(ys))
+            elements.append(row[i]);
+    const Value solution = Value::matrix(ys.size(), m, elements);
+    if (count <= 1)
+        return {solution};
+    return {Value::column(ts), solution};
+}
+
+// Where f(x) is zero, x a number or a vector, by Newton's method with the
+// Jacobian from differences, a step halved until it does better.
+Value solveSystem(const ValueFunction &f, const Value &start)
+{
+    if (!start.isNumeric() || start.isEmpty() || start.hasUnit() || (start.isArray() && !start.isVector()))
+        throw CalcError{u"fsolve needs a start, a number or a vector"_s};
+    QList<Number> x = start.elements();
+    const qsizetype n = x.size();
+    auto shaped = [&](const QList<Number> &v) { return start.isArray() ? Value::matrix(start.rows(), start.cols(), v) : Value(v.first()); };
+    auto residual = [&](const QList<Number> &v) {
+        const Value r = f({shaped(v)});
+        if (!r.isNumeric() || r.hasUnit())
+            throw CalcError{u"fsolve needs the function to give numbers"_s};
+        return r.elements();
+    };
+    auto size = [](const QList<Number> &v) {
+        Number s = 0;
+        for (const Number &e : v)
+            s += e * e;
+        return num::sqrt(s);
+    };
+    QList<Number> r = residual(x);
+    const qsizetype m = r.size();
+    if (m < n)
+        throw CalcError{u"fsolve needs as many equations as unknowns, not %1 for %2"_s.arg(m).arg(n)};
+    for (int round = 0; round < 200; ++round) {
+        Number scale = 1;
+        for (const Number &e : std::as_const(x))
+            scale = std::max(scale, num::abs(e));
+        if (size(r) <= Number(1e-45) * scale)
+            return shaped(x);
+        QList<Number> jacobian(m * n);
+        for (qsizetype j = 0; j < n; ++j) {
+            QList<Number> moved = x;
+            const Number h = Number(1e-25) * std::max(Number(1), num::abs(x[j]));
+            moved[j] += h;
+            const QList<Number> rj = residual(moved);
+            for (qsizetype i = 0; i < m; ++i)
+                jacobian[j * m + i] = (rj[i] - r[i]) / h;
+        }
+        QList<Number> negative;
+        for (const Number &e : std::as_const(r))
+            negative.append(-e);
+        Value step;
+        try {
+            step = Linear::solve(Value::matrix(m, n, jacobian), Value::column(negative));
+        } catch (const CalcError &) {
+            throw CalcError{u"fsolve met a flat spot, where the Jacobian is singular: try another start"_s};
+        }
+        // Halved until the residual shrinks.
+        Number factor = 1;
+        bool better = false;
+        for (int halving = 0; halving < 40; ++halving, factor /= 2) {
+            QList<Number> trial = x;
+            for (qsizetype j = 0; j < n; ++j)
+                trial[j] += factor * step.at(j);
+            QList<Number> rt;
+            try {
+                rt = residual(trial);
+            } catch (const CalcError &) {
+                continue;
+            }
+            if (size(rt) < size(r)) {
+                Number moved = 0;
+                for (qsizetype j = 0; j < n; ++j)
+                    moved = std::max(moved, num::abs(trial[j] - x[j]));
+                x = trial;
+                r = rt;
+                better = true;
+                if (moved <= Number(1e-50) * scale)
+                    return shaped(x);
+                break;
+            }
+        }
+        if (!better)
+            break;
+    }
+    if (size(r) <= Number(1e-20))
+        return shaped(x);
+    throw CalcError{u"fsolve found no solution from there: try another start"_s};
 }
 
 Number findZero(const Function &f, const Value &start)
@@ -274,7 +506,7 @@ Number findZero(const Function &f, const Value &start)
         const Number fa = f(a);
         const Number fb = f(b);
         if ((fa > 0) == (fb > 0) && fa != 0 && fb != 0)
-            throw CalcError{u"fzero needs the function to change sign between %1 and %2"_s.arg(a).arg(b)};
+            throw CalcError{u"fzero needs the function to change sign between %1 and %2"_s.arg(num::shortText(a), num::shortText(b))};
         return brent(f, a, b, fa, fb);
     }
     const Number x = start.number();
@@ -282,24 +514,24 @@ Number findZero(const Function &f, const Value &start)
     if (fx == 0)
         return x;
     // Further out on both sides until the sign changes, as MATLAB looks.
-    Number step = x == 0 ? 0.02 : std::fabs(x) / 50;
+    Number step = x == 0 ? 0.02 : num::fabs(x) / 50;
     for (int i = 0; i < 120; ++i) {
         for (const Number other : {x - step, x + step}) {
             const Number fo = f(other);
-            if (std::isfinite(fo) && ((fo > 0) != (fx > 0) || fo == 0))
+            if (num::isfinite(fo) && ((fo > 0) != (fx > 0) || fo == 0))
                 return other < x ? brent(f, other, x, fo, fx) : brent(f, x, other, fx, fo);
         }
-        step *= std::sqrt(2.0);
+        step *= num::sqrt(2.0);
     }
-    throw CalcError{u"fzero found no change of sign near %1"_s.arg(x)};
+    throw CalcError{u"fzero found no change of sign near %1"_s.arg(num::shortText(x))};
 }
 
 Number gcd2(Number a, Number b)
 {
-    a = std::fabs(integerArg(a, "gcd"));
-    b = std::fabs(integerArg(b, "gcd"));
+    a = num::fabs(integerArg(a, "gcd"));
+    b = num::fabs(integerArg(b, "gcd"));
     while (b != 0) {
-        const Number t = std::fmod(a, b);
+        const Number t = num::fmod(a, b);
         a = b;
         b = t;
     }
@@ -316,7 +548,7 @@ Number binomial(Number n, Number k)
     Number result = 1;
     for (Number i = 1; i <= k; ++i)
         result = result * (n - k + i) / i;
-    return std::round(result);
+    return num::round(result);
 }
 
 QList<FunctionInfo> makeFunctions()
@@ -335,37 +567,37 @@ QList<FunctionInfo> makeFunctions()
     };
 
     const QString general = u"General"_s;
-    unary(u"abs"_s, u"Absolute value"_s, general, [](Number x) { return std::fabs(x); });
+    unary(u"abs"_s, u"Absolute value"_s, general, [](Number x) { return num::fabs(x); });
     unary(u"sign"_s, u"-1, 0 or 1 by the sign of x"_s, general,
           [](Number x) { return Number(x > 0 ? 1 : x < 0 ? -1 : 0); });
-    unary(u"ceil"_s, u"Smallest integer not less than x"_s, general, [](Number x) { return std::ceil(x); });
-    unary(u"floor"_s, u"Largest integer not greater than x"_s, general, [](Number x) { return std::floor(x); });
+    unary(u"ceil"_s, u"Smallest integer not less than x"_s, general, [](Number x) { return num::ceil(x); });
+    unary(u"floor"_s, u"Largest integer not greater than x"_s, general, [](Number x) { return num::floor(x); });
     add(u"round"_s, u"round(x [, places])"_s, u"x rounded to the nearest integer, or to places decimals"_s, general,
         1, 2, [](const Args &a, const Environment &) {
-            const Number scale = std::pow(10.0, nth(a, 1, 0));
-            return std::round(a[0] * scale) / scale;
+            const Number scale = num::pow(10.0, nth(a, 1, 0));
+            return num::round(a[0] * scale) / scale;
         });
-    unary(u"trunc"_s, u"x with its fraction cut off"_s, general, [](Number x) { return std::trunc(x); });
-    unary(u"int"_s, u"The integer part of x"_s, general, [](Number x) { return std::trunc(x); });
-    unary(u"frac"_s, u"The fractional part of x"_s, general, [](Number x) { return x - std::trunc(x); });
-    unary(u"sqrt"_s, u"Square root"_s, general, [](Number x) { return std::sqrt(x); });
-    unary(u"cbrt"_s, u"Cube root"_s, general, [](Number x) { return std::cbrt(x); });
-    unary(u"exp"_s, u"e to the power of x"_s, general, [](Number x) { return std::exp(x); });
-    unary(u"ln"_s, u"Natural logarithm"_s, general, [](Number x) { return std::log(x); });
+    unary(u"trunc"_s, u"x with its fraction cut off"_s, general, [](Number x) { return num::trunc(x); });
+    unary(u"int"_s, u"The integer part of x"_s, general, [](Number x) { return num::trunc(x); });
+    unary(u"frac"_s, u"The fractional part of x"_s, general, [](Number x) { return x - num::trunc(x); });
+    unary(u"sqrt"_s, u"Square root"_s, general, [](Number x) { return num::sqrt(x); });
+    unary(u"cbrt"_s, u"Cube root"_s, general, [](Number x) { return num::cbrt(x); });
+    unary(u"exp"_s, u"e to the power of x"_s, general, [](Number x) { return num::exp(x); });
+    unary(u"ln"_s, u"Natural logarithm"_s, general, [](Number x) { return num::log(x); });
     add(u"log"_s, u"log(x) or log(base, x)"_s, u"Logarithm to base 10, or to the given base"_s, general, 1, 2,
         [](const Args &a, const Environment &) {
             if (a.size() == 1)
-                return checked(std::log10(a[0]), "log");
-            return checked(std::log(a[1]) / std::log(a[0]), "log");
+                return checked(num::log10(a[0]), "log");
+            return checked(num::log(a[1]) / num::log(a[0]), "log");
         });
-    unary(u"lg"_s, u"Logarithm to base 10"_s, general, [](Number x) { return std::log10(x); });
-    unary(u"lb"_s, u"Logarithm to base 2"_s, general, [](Number x) { return std::log2(x); });
-    unary(u"log2"_s, u"Logarithm to base 2"_s, general, [](Number x) { return std::log2(x); });
+    unary(u"lg"_s, u"Logarithm to base 10"_s, general, [](Number x) { return num::log10(x); });
+    unary(u"lb"_s, u"Logarithm to base 2"_s, general, [](Number x) { return num::log2(x); });
+    unary(u"log2"_s, u"Logarithm to base 2"_s, general, [](Number x) { return num::log2(x); });
     add(u"hypot"_s, u"hypot(x, y)"_s, u"Length of the hypotenuse, sqrt(x² + y²)"_s, general, 2, 2,
-        [](const Args &a, const Environment &) { return std::hypot(a[0], a[1]); });
-    unary(u"gamma"_s, u"Gamma function"_s, general, [](Number x) { return std::tgamma(x); });
+        [](const Args &a, const Environment &) { return num::hypot(a[0], a[1]); });
+    unary(u"gamma"_s, u"Gamma function"_s, general, [](Number x) { return num::tgamma(x); });
     unary(u"lngamma"_s, u"Natural logarithm of the gamma function"_s, general,
-          [](Number x) { return std::lgamma(x); });
+          [](Number x) { return num::lgamma(x); });
     add(u"random"_s, u"random()"_s, u"A random number from 0 up to 1"_s, general, 0, 0,
         [](const Args &, const Environment &) { return QRandomGenerator::global()->generateDouble(); });
 
@@ -380,30 +612,30 @@ QList<FunctionInfo> makeFunctions()
             return env.fromRadians(checked(fn(a[0]), name.toUtf8().constData()));
         });
     };
-    angleIn(u"sin"_s, u"Sine"_s, [](Number x) { return std::sin(x); });
-    angleIn(u"cos"_s, u"Cosine"_s, [](Number x) { return std::cos(x); });
-    angleIn(u"tan"_s, u"Tangent"_s, [](Number x) { return std::tan(x); });
-    angleIn(u"cot"_s, u"Cotangent"_s, [](Number x) { return 1 / std::tan(x); });
-    angleIn(u"sec"_s, u"Secant"_s, [](Number x) { return 1 / std::cos(x); });
-    angleIn(u"csc"_s, u"Cosecant"_s, [](Number x) { return 1 / std::sin(x); });
-    angleOut(u"asin"_s, u"Arc sine"_s, [](Number x) { return std::asin(x); });
-    angleOut(u"acos"_s, u"Arc cosine"_s, [](Number x) { return std::acos(x); });
-    angleOut(u"atan"_s, u"Arc tangent"_s, [](Number x) { return std::atan(x); });
-    angleOut(u"acot"_s, u"Arc cotangent"_s, [](Number x) { return std::atan(1 / x); });
+    angleIn(u"sin"_s, u"Sine"_s, [](Number x) { return num::sin(x); });
+    angleIn(u"cos"_s, u"Cosine"_s, [](Number x) { return num::cos(x); });
+    angleIn(u"tan"_s, u"Tangent"_s, [](Number x) { return num::tan(x); });
+    angleIn(u"cot"_s, u"Cotangent"_s, [](Number x) { return 1 / num::tan(x); });
+    angleIn(u"sec"_s, u"Secant"_s, [](Number x) { return 1 / num::cos(x); });
+    angleIn(u"csc"_s, u"Cosecant"_s, [](Number x) { return 1 / num::sin(x); });
+    angleOut(u"asin"_s, u"Arc sine"_s, [](Number x) { return num::asin(x); });
+    angleOut(u"acos"_s, u"Arc cosine"_s, [](Number x) { return num::acos(x); });
+    angleOut(u"atan"_s, u"Arc tangent"_s, [](Number x) { return num::atan(x); });
+    angleOut(u"acot"_s, u"Arc cotangent"_s, [](Number x) { return num::atan(1 / x); });
     add(u"atan2"_s, u"atan2(y, x)"_s, u"Angle of the point (x, y)"_s, trig, 2, 2,
-        [](const Args &a, const Environment &env) { return env.fromRadians(std::atan2(a[0], a[1])); });
+        [](const Args &a, const Environment &env) { return env.fromRadians(num::atan2(a[0], a[1])); });
     add(u"degrees"_s, u"degrees(x)"_s, u"Radians to degrees"_s, trig, 1, 1,
-        [](const Args &a, const Environment &) { return a[0] * 180 / std::numbers::pi; });
+        [](const Args &a, const Environment &) { return a[0] * 180 / num::pi(); });
     add(u"radians"_s, u"radians(x)"_s, u"Degrees to radians"_s, trig, 1, 1,
-        [](const Args &a, const Environment &) { return a[0] * std::numbers::pi / 180; });
+        [](const Args &a, const Environment &) { return a[0] * num::pi() / 180; });
 
     const QString hyperbolic = u"Hyperbolic"_s;
-    unary(u"sinh"_s, u"Hyperbolic sine"_s, hyperbolic, [](Number x) { return std::sinh(x); });
-    unary(u"cosh"_s, u"Hyperbolic cosine"_s, hyperbolic, [](Number x) { return std::cosh(x); });
-    unary(u"tanh"_s, u"Hyperbolic tangent"_s, hyperbolic, [](Number x) { return std::tanh(x); });
-    unary(u"asinh"_s, u"Inverse hyperbolic sine"_s, hyperbolic, [](Number x) { return std::asinh(x); });
-    unary(u"acosh"_s, u"Inverse hyperbolic cosine"_s, hyperbolic, [](Number x) { return std::acosh(x); });
-    unary(u"atanh"_s, u"Inverse hyperbolic tangent"_s, hyperbolic, [](Number x) { return std::atanh(x); });
+    unary(u"sinh"_s, u"Hyperbolic sine"_s, hyperbolic, [](Number x) { return num::sinh(x); });
+    unary(u"cosh"_s, u"Hyperbolic cosine"_s, hyperbolic, [](Number x) { return num::cosh(x); });
+    unary(u"tanh"_s, u"Hyperbolic tangent"_s, hyperbolic, [](Number x) { return num::tanh(x); });
+    unary(u"asinh"_s, u"Inverse hyperbolic sine"_s, hyperbolic, [](Number x) { return num::asinh(x); });
+    unary(u"acosh"_s, u"Inverse hyperbolic cosine"_s, hyperbolic, [](Number x) { return num::acosh(x); });
+    unary(u"atanh"_s, u"Inverse hyperbolic tangent"_s, hyperbolic, [](Number x) { return num::atanh(x); });
 
     const QString statistics = u"Statistics"_s;
     auto nary = [&add, &f, &statistics](const QString &name, const QString &description,
@@ -457,9 +689,9 @@ QList<FunctionInfo> makeFunctions()
         for (Number x : a) {
             if (x <= 0)
                 throw CalcError{u"geomean needs positive values"_s};
-            logs += std::log(x);
+            logs += num::log(x);
         }
-        return std::exp(logs / a.size());
+        return num::exp(logs / a.size());
     });
     nary(u"median"_s, u"The middle value"_s, [](const Args &a) {
         Args sorted = a;
@@ -469,10 +701,10 @@ QList<FunctionInfo> makeFunctions()
     });
     nary(u"variance"_s, u"The population variance"_s, variance);
     nary(u"stddev"_s, u"The population standard deviation"_s,
-         [](const Args &a) { return std::sqrt(variance(a)); });
+         [](const Args &a) { return num::sqrt(variance(a)); });
     nary(u"var"_s, u"The sample variance, divided by n - 1, as MATLAB's var"_s, sampleVariance);
     nary(u"std"_s, u"The sample standard deviation, as MATLAB's std"_s,
-         [](const Args &a) { return std::sqrt(sampleVariance(a)); });
+         [](const Args &a) { return num::sqrt(sampleVariance(a)); });
     nary(u"any"_s, u"1 if any value is not zero; of a matrix, for each column"_s, [](const Args &a) {
         return Number(std::any_of(a.cbegin(), a.cend(), [](Number x) { return x != 0; }));
     });
@@ -505,10 +737,10 @@ QList<FunctionInfo> makeFunctions()
         });
     add(u"lcm"_s, u"lcm(x, y, ...)"_s, u"Least common multiple"_s, discrete, 2, -1,
         [](const Args &a, const Environment &) {
-            Number result = std::fabs(integerArg(a[0], "lcm"));
+            Number result = num::fabs(integerArg(a[0], "lcm"));
             for (qsizetype i = 1; i < a.size(); ++i) {
                 const Number g = gcd2(result, a[i]);
-                result = g == 0 ? 0 : std::fabs(result * a[i]) / g;
+                result = g == 0 ? 0 : num::fabs(result * a[i]) / g;
             }
             return result;
         });
@@ -516,13 +748,13 @@ QList<FunctionInfo> makeFunctions()
         [](const Args &a, const Environment &) {
             if (a[1] == 0)
                 throw CalcError{u"Division by zero"_s};
-            return std::fmod(a[0], a[1]);
+            return num::fmod(a[0], a[1]);
         });
     add(u"idiv"_s, u"idiv(x, y)"_s, u"x divided by y, rounded towards zero"_s, discrete, 2, 2,
         [](const Args &a, const Environment &) {
             if (a[1] == 0)
                 throw CalcError{u"Division by zero"_s};
-            return std::trunc(a[0] / a[1]);
+            return num::trunc(a[0] / a[1]);
         });
     add(u"mask"_s, u"mask(x, bits)"_s, u"The lowest bits of x"_s, discrete, 2, 2,
         [](const Args &a, const Environment &) {
@@ -582,7 +814,7 @@ QList<FunctionInfo> makeFunctions()
           2, 3, [](const QList<Value> &a) {
               const Number from = a[0].number();
               const Number to = a[1].number();
-              const Number n = a.size() > 2 ? std::floor(a[2].number()) : 100;
+              const Number n = a.size() > 2 ? num::floor(a[2].number()) : 100;
               if (!(n >= 0) || n > Number(MaxVectorSize))
                   throw CalcError{u"linspace makes 0 to %1 values"_s.arg(MaxVectorSize)};
               QList<Number> out;
@@ -726,6 +958,38 @@ QList<FunctionInfo> makeFunctions()
                      const Number to = a[1].number();
                      return Value(from > to ? -integrate(fn, to, from) : integrate(fn, from, to));
                  });
+    withFunction(u"derivative"_s, u"derivative(f, x, n)"_s,
+                 u"The derivative of f at x, the n-th if n is given: derivative(@(x) x^3, 2) is 12"_s, 2, 3,
+                 [](const Function &fn, const QList<Value> &a) {
+                     int n = 1;
+                     if (a.size() > 1) {
+                         const Number order = a[1].number();
+                         if (num::floor(order) != order || order < 1 || order > 6)
+                             throw CalcError{u"derivative takes n from 1 to 6"_s};
+                         n = int(num::toDouble(order));
+                     }
+                     return elementwise(a[0], [&](Number x) { return differentiate(fn, x, n); });
+                 });
+    auto withValues = [&f, &calculus](const QString &name, const QString &usage, const QString &description,
+                                      int minArgs, int maxArgs, int outputs,
+                                      std::function<QList<Value>(const ValueFunction &, const QList<Value> &, int)> call) {
+        FunctionInfo info{name, usage, description, calculus, minArgs, maxArgs, {}};
+        info.maxOutputs = outputs;
+        info.callWithValues = [call](const ValueFunction &fn, const QList<Value> &a, int count, const Environment &) {
+            return call(fn, a, count);
+        };
+        f.append(info);
+    };
+    withValues(u"ode45"_s, u"[t, y] = ode45(f, [t0 t1], y0)"_s,
+               u"Solves y' = f(t, y) from y0 at t0: the times and y at each, a row each: ode45(@(t, y) -y, [0 1], 1)"_s,
+               3, 3, 2, [](const ValueFunction &fn, const QList<Value> &a, int count) {
+                   return solveOde(fn, a[0], a[1], count);
+               });
+    withValues(u"fsolve"_s, u"fsolve(f, x0)"_s,
+               u"Where f, of a vector, is zero, from x0: fsolve(@(v) [v(1)^2 + v(2)^2 - 4; v(1) - v(2)], [1; 1])"_s, 2,
+               2, 1, [](const ValueFunction &fn, const QList<Value> &a, int) {
+                   return QList<Value>{solveSystem(fn, a[0])};
+               });
     withFunction(u"fzero"_s, u"fzero(f, x0)"_s,
                  u"Where f is zero, near x0 or between the two values of [a, b]: fzero(@(x) cos(x) - x, 1)"_s, 2, 2,
                  [](const Function &fn, const QList<Value> &a) { return Value(findZero(fn, a[0])); });
@@ -748,7 +1012,7 @@ QList<FunctionInfo> makeFunctions()
              const Number degree = a[2].number();
              if (x.size() != y.size())
                  throw CalcError{u"polyfit needs as many x as y, not %1 and %2"_s.arg(x.size()).arg(y.size())};
-             if (!(degree >= 0) || std::floor(degree) != degree || degree > 100)
+             if (!(degree >= 0) || num::floor(degree) != degree || degree > 100)
                  throw CalcError{u"polyfit needs a whole degree from 0"_s};
              const qsizetype n = qsizetype(degree) + 1;
              if (x.size() < n)
@@ -756,7 +1020,7 @@ QList<FunctionInfo> makeFunctions()
              QList<Number> vandermonde(x.size() * n);
              for (qsizetype c = 0; c < n; ++c)
                  for (qsizetype r = 0; r < x.size(); ++r)
-                     vandermonde[c * x.size() + r] = std::pow(x[r], Number(n - 1 - c));
+                     vandermonde[c * x.size() + r] = num::pow(x[r], Number(n - 1 - c));
              const Value coefficients = Linear::solve(Value::matrix(x.size(), n, vandermonde), Value::column(y));
              return Value::vector(coefficients.elements());
          });
@@ -819,7 +1083,7 @@ QList<FunctionInfo> makeFunctions()
              }
              return elementwise(a[2], [&x, &y](Number at) {
                  if (!(at >= x.first() && at <= x.last()))
-                     return std::nan("");
+                     return num::nan();
                  const auto upper = std::lower_bound(x.cbegin(), x.cend(), at);
                  const qsizetype k = std::max<qsizetype>(1, upper - x.cbegin());
                  const Number t = (at - x[k - 1]) / (x[k] - x[k - 1]);
@@ -850,13 +1114,17 @@ QList<FunctionInfo> makeFunctions()
     auto matrixFn = [&f, &linear](const QString &name, const QString &usage, const QString &description,
                                   int minArgs, int maxArgs, std::function<Value(const QList<Value> &)> call) {
         FunctionInfo info{name, usage, description, linear, minArgs, maxArgs, {}};
-        info.callValues = [call](const QList<Value> &a, const Environment &) { return call(a); };
+        // A 1×1 result is a number: inv(2) is 0.5.
+        info.callValues = [call](const QList<Value> &a, const Environment &) {
+            const Value result = call(a);
+            return result.isArray() && result.size() == 1 ? Value(result.at(0)) : result;
+        };
         f.append(info);
     };
     // A size given as a whole number from 0.
     auto extent = [](const Value &v, const char *what) {
         const Number n = v.number();
-        if (!(n >= 0) || std::floor(n) != n || n > Number(MaxVectorSize))
+        if (!(n >= 0) || num::floor(n) != n || n > Number(MaxVectorSize))
             throw CalcError{u"%1 needs sizes that are whole numbers from 0"_s.arg(QLatin1StringView(what))};
         return qsizetype(n);
     };
@@ -987,6 +1255,7 @@ QList<FunctionInfo> makeFunctions()
              [](const QList<Value> &a) { return Linear::kron(a[0], a[1]); });
     matrixFn(u"expm"_s, u"expm(A)"_s, u"e to the power of a square matrix"_s, 1, 1,
              [](const QList<Value> &a) { return Linear::exponential(a[0]); });
+    addTextFunctions(f);
     return f;
 }
 

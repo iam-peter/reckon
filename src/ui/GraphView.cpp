@@ -8,12 +8,18 @@
 
 #include <QFontMetricsF>
 #include <QHoverEvent>
+#include <QLocale>
 #include <QMouseEvent>
+#include <QBitmap>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPolygonF>
+#include <QSaveFile>
+#include <QUrl>
 #include <QtMath>
 #include <QWheelEvent>
+
+#include <functional>
 
 #include <algorithm>
 #include <cmath>
@@ -290,16 +296,23 @@ void GraphView::sampleParameter(Curve &curve, const CurveShape &shape, const QVa
             if (text.isEmpty())
                 return fallback;
             const Number value = env.evaluateWith(parseExpression(text, env.callPredicate()), {}).number();
-            if (!std::isfinite(value))
+            if (!num::isfinite(value))
                 throw CalcError{u"The range of %1 needs finite ends"_s.arg(shape.parameters.first()), 0};
             return value;
         };
         const Number from = bound(u"from"_s, 0);
-        const Number to = bound(u"to"_s, env.fromRadians(2 * std::numbers::pi));
+        const Number to = bound(u"to"_s, env.fromRadians(2 * num::pi()));
         if (!(to > from))
             throw CalcError{u"%1 needs to go from less to more"_s.arg(shape.parameters.first()), 0};
+        curve.parts = parts;
+        curve.partTexts = shape.parts;
+        curve.parameters = shape.parameters;
+        curve.parameterFrom = num::toDouble(from);
+        curve.parameterTo = num::toDouble(to);
         constexpr int Samples = 2000;
         curve.points.reserve(Samples + 1);
+        // Points on a screen need no 50 digits.
+        num::Approximate fast;
         for (int i = 0; i <= Samples; ++i) {
             const Number t = from + (to - from) * i / Samples;
             QHash<QString, Value> frame;
@@ -307,9 +320,9 @@ void GraphView::sampleParameter(Curve &curve, const CurveShape &shape, const QVa
                 if (name != u"r"_s)
                     frame.insert(name, t);
             }
-            auto at = [&](const ExprPtr &expr) {
+            auto at = [&](const ExprPtr &expr) -> qreal {
                 try {
-                    return env.evaluateWith(expr, frame).number();
+                    return num::toDouble(env.evaluateWith(expr, frame).number());
                 } catch (const CalcError &) {
                     return std::nan("");
                 }
@@ -317,8 +330,8 @@ void GraphView::sampleParameter(Curve &curve, const CurveShape &shape, const QVa
             if (shape.kind == CurveShape::Parametric) {
                 curve.points.append({at(parts[0]), at(parts[1])});
             } else {
-                const Number r = at(parts[0]);
-                const Number angle = env.toRadians(t);
+                const qreal r = at(parts[0]);
+                const qreal angle = num::toDouble(env.toRadians(t));
                 curve.points.append({r * std::cos(angle), r * std::sin(angle)});
             }
         }
@@ -338,6 +351,81 @@ void GraphView::sampleParameter(Curve &curve, const CurveShape &shape, const QVa
     }
 }
 
+const QImage &GraphView::regionImage(const Curve &curve) const
+{
+    const QRectF view(QPointF(m_xMin, m_yMin), QPointF(m_xMax, m_yMax));
+    const QSize size{int(width()), int(height())};
+    if (curve.regionView == view && curve.regionSize == size && !curve.regionImage.isNull())
+        return curve.regionImage;
+    curve.regionView = view;
+    curve.regionSize = size;
+    curve.regionImage = QImage(size.expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
+    curve.regionImage.fill(Qt::transparent);
+    curve.regionClip = QRegion();
+    if (!curve.region || !m_calculator || size.isEmpty())
+        return curve.regionImage;
+    Environment &env = m_calculator->environment();
+    num::Approximate fast;
+    // Whether the condition holds at a pixel's center.
+    QHash<quint64, bool> known;
+    auto holds = [&](int px, int py) {
+        const quint64 key = (quint64(quint32(px)) << 32) | quint32(py);
+        if (const auto it = known.constFind(key); it != known.cend())
+            return *it;
+        bool result = false;
+        try {
+            const Value v = env.evaluateWith(curve.region, {{u"x"_s, Value(fromPixelX(px + 0.5))},
+                                                            {u"y"_s, Value(fromPixelY(py + 0.5))}});
+            result = v.isNumeric() && !v.isArray() && v.at(0) != 0;
+        } catch (const CalcError &) {
+        }
+        known.insert(key, result);
+        return result;
+    };
+    QColor shade = ink(curve.color);
+    shade.setAlphaF(0.22f);
+    QPainter painter(&curve.regionImage);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(shade);
+    // Blocks of 8 pixels whose corners agree are taken whole; the others
+    // are halved down to single pixels.
+    std::function<void(int, int, int)> fill = [&](int x0, int y0, int side) {
+        const int x1 = x0 + side;
+        const int y1 = y0 + side;
+        const bool a = holds(x0, y0);
+        if (side == 1) {
+            if (a)
+                painter.drawRect(x0, y0, 1, 1);
+            return;
+        }
+        const bool same = holds(x1, y0) == a && holds(x0, y1) == a && holds(x1, y1) == a
+                          && holds(x0 + side / 2, y0 + side / 2) == a;
+        if (same) {
+            if (a)
+                painter.drawRect(x0, y0, side, side);
+            return;
+        }
+        const int half = side / 2;
+        fill(x0, y0, half);
+        fill(x0 + half, y0, half);
+        fill(x0, y0 + half, half);
+        fill(x0 + half, y0 + half, half);
+    };
+    for (int y = 0; y < size.height(); y += 8)
+        for (int x = 0; x < size.width(); x += 8)
+            fill(x, y, 8);
+    painter.end();
+    QImage wider(curve.regionImage.size(), QImage::Format_ARGB32_Premultiplied);
+    wider.fill(Qt::transparent);
+    QPainter spread(&wider);
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx)
+            spread.drawImage(QPoint(dx, dy), curve.regionImage);
+    spread.end();
+    curve.regionClip = QRegion(QBitmap::fromImage(wider.createAlphaMask()));
+    return curve.regionImage;
+}
+
 const QList<QPolygonF> &GraphView::implicitLines(const Curve &curve) const
 {
     const QRectF view(QPointF(m_xMin, m_yMin), QPointF(m_xMax, m_yMax));
@@ -350,48 +438,173 @@ const QList<QPolygonF> &GraphView::implicitLines(const Curve &curve) const
     if (!curve.implicit || !m_calculator || size.isEmpty())
         return curve.implicitLines;
     Environment &env = m_calculator->environment();
-    auto f = [&](qreal x, qreal y) {
+    num::Approximate fast;
+    auto f = [&](qreal x, qreal y) -> qreal {
         try {
-            return env.evaluateWith(curve.implicit, {{u"x"_s, Value(x)}, {u"y"_s, Value(y)}}).number();
+            return num::toDouble(env.evaluateWith(curve.implicit, {{u"x"_s, Value(x)}, {u"y"_s, Value(y)}}).number());
         } catch (const CalcError &) {
             return std::nan("");
         }
     };
-    // A cell every few pixels, a little past the edges.
-    constexpr int Cell = 4;
-    const int columns = size.width() / Cell + 3;
-    const int rows = size.height() / Cell + 3;
-    const qreal dx = (m_xMax - m_xMin) / (columns - 3);
-    const qreal dy = (m_yMax - m_yMin) / (rows - 3);
-    Contours::Grid grid;
-    for (int c = 0; c < columns; ++c)
-        grid.x.append(m_xMin + (c - 1) * dx);
-    for (int r = 0; r < rows; ++r)
-        grid.y.append(m_yMin + (r - 1) * dy);
-    grid.z.reserve(qsizetype(columns) * rows);
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < columns; ++c)
-            grid.z.append(f(grid.x[c], grid.y[r]));
-    }
-    // Where f only changes sign, at a pole as 1/x = y has, the line is
-    // not a curve: there f is not near zero, compared with how much it
-    // changes across a cell.
-    for (const QPolygonF &line : Contours::lines(grid, 0)) {
-        QPolygonF part;
-        for (const QPointF &p : line) {
-            const qreal value = f(p.x(), p.y());
-            const qreal change = std::max(std::fabs(f(p.x() + dx, p.y()) - value),
-                                          std::fabs(f(p.x(), p.y() + dy) - value));
-            if (std::isfinite(value) && std::fabs(value) <= change) {
-                part.append(p);
+    // Cells of 8 pixels, a little past the edges; those where f changes
+    // sign, or may, are halved down to a pixel. Points are on a lattice
+    // of pixels, (i, j), so that neighbouring cells share their values.
+    constexpr int Coarse = 8;
+    constexpr int Levels = 3; // 8, 4, 2, 1
+    constexpr int Fine = 1 << Levels;
+    static_assert(Coarse == Fine);
+    const int columns = size.width() / Coarse + 3;
+    const int rows = size.height() / Coarse + 3;
+    const qreal dx = (m_xMax - m_xMin) / (columns - 3) / Fine;
+    const qreal dy = (m_yMax - m_yMin) / (rows - 3) / Fine;
+    auto xAt = [&](qreal i) { return m_xMin + (i - Fine) * dx; };
+    auto yAt = [&](qreal j) { return m_yMin + (j - Fine) * dy; };
+    QHash<quint64, qreal> cache;
+    auto value = [&](int i, int j) {
+        const quint64 key = (quint64(i) << 32) | quint64(j);
+        const auto it = cache.constFind(key);
+        if (it != cache.cend())
+            return *it;
+        const qreal v = f(xAt(i), yAt(j));
+        cache.insert(key, v);
+        return v;
+    };
+    // The pieces of line, each from one lattice edge to another; an edge
+    // is (i, j) and whether it goes along x or along y.
+    struct Piece
+    {
+        quint64 from, to;
+        QPointF a, b;
+    };
+    QList<Piece> pieces;
+    auto edgeKey = [](int i, int j, bool alongY) {
+        return (quint64(i) << 33) | (quint64(j) << 1) | quint64(alongY);
+    };
+    auto leaf = [&](int i, int j) {
+        // Corners counterclockwise from (i, j), and the edges after each.
+        const int ci[4] = {i, i + 1, i + 1, i};
+        const int cj[4] = {j, j, j + 1, j + 1};
+        qreal v[4];
+        for (int k = 0; k < 4; ++k) {
+            v[k] = value(ci[k], cj[k]);
+            if (!std::isfinite(v[k]))
+                return;
+        }
+        const quint64 keys[4] = {edgeKey(i, j, false), edgeKey(i + 1, j, true), edgeKey(i, j + 1, false),
+                                 edgeKey(i, j, true)};
+        QPointF at[4];
+        bool crossed[4];
+        for (int k = 0; k < 4; ++k) {
+            const int n = (k + 1) % 4;
+            crossed[k] = (v[k] >= 0) != (v[n] >= 0);
+            if (crossed[k]) {
+                const qreal t = v[k] / (v[k] - v[n]);
+                at[k] = QPointF(xAt(ci[k] + t * (ci[n] - ci[k])), yAt(cj[k] + t * (cj[n] - cj[k])));
+            }
+        }
+        const qreal largest = std::max({std::fabs(v[0]), std::fabs(v[1]), std::fabs(v[2]), std::fabs(v[3])});
+        auto add = [&](int from, int to) {
+            // Not where f only jumps across, at a pole: there it is not
+            // near 0 between the two.
+            const QPointF middle = (at[from] + at[to]) / 2;
+            const qreal there = f(middle.x(), middle.y());
+            if (std::isfinite(there) && std::fabs(there) <= largest / 2)
+                pieces.append({keys[from], keys[to], at[from], at[to]});
+        };
+        QList<int> edges;
+        for (int k = 0; k < 4; ++k) {
+            if (crossed[k])
+                edges.append(k);
+        }
+        if (edges.size() == 2) {
+            add(edges[0], edges[1]);
+        } else if (edges.size() == 4) {
+            // A saddle: the middle says which corners it joins.
+            const bool middle = f(xAt(i + 0.5), yAt(j + 0.5)) >= 0;
+            if (middle == (v[0] >= 0)) {
+                add(0, 1);
+                add(2, 3);
+            } else {
+                add(3, 0);
+                add(1, 2);
+            }
+        }
+    };
+    std::function<void(int, int, int)> refine = [&](int i, int j, int span) {
+        const qreal v[4] = {value(i, j), value(i + span, j), value(i + span, j + span), value(i, j + span)};
+        bool finite = false, missing = false, positive = false, negative = false;
+        qreal low = qInf(), high = -qInf(), nearest = qInf();
+        for (qreal x : v) {
+            if (!std::isfinite(x)) {
+                missing = true;
                 continue;
             }
-            if (part.size() > 1)
-                curve.implicitLines.append(part);
-            part.clear();
+            finite = true;
+            (x >= 0 ? positive : negative) = true;
+            low = std::min(low, x);
+            high = std::max(high, x);
+            nearest = std::min(nearest, std::fabs(x));
         }
-        if (part.size() > 1)
-            curve.implicitLines.append(part);
+        if (!finite)
+            return;
+        // A curve may turn inside a large cell without a change of sign at
+        // its corners where f comes as near 0 as it changes across.
+        const bool near = span >= Fine / 2 && nearest <= high - low;
+        if (!(positive && negative) && !missing && !near)
+            return;
+        if (span == 1) {
+            leaf(i, j);
+            return;
+        }
+        const int half = span / 2;
+        refine(i, j, half);
+        refine(i + half, j, half);
+        refine(i, j + half, half);
+        refine(i + half, j + half, half);
+    };
+    for (int r = 0; r < rows - 1; ++r) {
+        for (int c = 0; c < columns - 1; ++c)
+            refine(c * Fine, r * Fine, Fine);
+    }
+    // The pieces joined into lines where they share an edge.
+    QMultiHash<quint64, qsizetype> byEdge;
+    for (qsizetype k = 0; k < pieces.size(); ++k) {
+        byEdge.insert(pieces[k].from, k);
+        byEdge.insert(pieces[k].to, k);
+    }
+    QList<bool> used(pieces.size(), false);
+    auto next = [&](quint64 edge, qsizetype except) -> qsizetype {
+        for (auto it = byEdge.constFind(edge); it != byEdge.cend() && it.key() == edge; ++it) {
+            if (*it != except && !used[*it])
+                return *it;
+        }
+        return -1;
+    };
+    auto trace = [&](qsizetype first, bool forward) {
+        QPolygonF line;
+        quint64 edge = forward ? pieces[first].to : pieces[first].from;
+        line << (forward ? pieces[first].a : pieces[first].b) << (forward ? pieces[first].b : pieces[first].a);
+        used[first] = true;
+        for (qsizetype k = next(edge, first); k >= 0; k = next(edge, k)) {
+            used[k] = true;
+            const bool same = pieces[k].from == edge;
+            line << (same ? pieces[k].b : pieces[k].a);
+            edge = same ? pieces[k].to : pieces[k].from;
+        }
+        return line;
+    };
+    // Open lines from their ends first, then the closed ones.
+    for (qsizetype k = 0; k < pieces.size(); ++k) {
+        if (used[k])
+            continue;
+        if (byEdge.count(pieces[k].from) == 1)
+            curve.implicitLines.append(trace(k, true));
+        else if (byEdge.count(pieces[k].to) == 1)
+            curve.implicitLines.append(trace(k, false));
+    }
+    for (qsizetype k = 0; k < pieces.size(); ++k) {
+        if (!used[k])
+            curve.implicitLines.append(trace(k, true));
     }
     return curve.implicitLines;
 }
@@ -399,6 +612,7 @@ const QList<QPolygonF> &GraphView::implicitLines(const Curve &curve) const
 void GraphView::compile()
 {
     m_compiled.clear();
+    m_pointsValid = false;
     QStringList errors;
     QStringList shapes;
     auto parse = [this](Curve &curve) {
@@ -418,6 +632,7 @@ void GraphView::compile()
         const CurveShape shape = curveShape(text);
         shapes.append(shape.name());
         curve.shape = shape.kind;
+        curve.text = text;
         curve.color = map.value(u"color"_s).value<QColor>();
         curve.visible = map.value(u"visible"_s, true).toBool();
         if (shape.kind == CurveShape::Function) {
@@ -427,6 +642,22 @@ void GraphView::compile()
             curve.expression = shape.parts.first();
             parse(curve);
             curve.implicit = std::exchange(curve.expr, nullptr);
+        } else if (shape.kind == CurveShape::Region) {
+            curve.expression = shape.parts.first();
+            parse(curve);
+            curve.region = std::exchange(curve.expr, nullptr);
+            for (qsizetype k = 1; k < shape.parts.size(); ++k) {
+                Curve edge;
+                edge.expression = shape.parts[k];
+                parse(edge);
+                edge.implicit = std::exchange(edge.expr, nullptr);
+                edge.color = curve.color;
+                edge.width = 1.5;
+                edge.pen = shape.strict.value(k - 1) ? Qt::DashLine : Qt::SolidLine;
+                if (curve.error.isEmpty())
+                    curve.error = edge.error;
+                curve.edges.push_back(edge);
+            }
         } else {
             sampleParameter(curve, shape, map);
         }
@@ -822,24 +1053,228 @@ qreal GraphView::fromPixelY(qreal py) const
     return m_yReverse ? fromTy(ty(m_yMin) + py / height() * range) : fromTy(ty(m_yMax) - py / height() * range);
 }
 
-Number GraphView::sample(const Curve &curve, qreal x) const
+const QList<GraphView::SpecialPoint> &GraphView::specialPoints() const
+{
+    const QRectF view(QPointF(m_xMin, m_yMin), QPointF(m_xMax, m_yMax));
+    const QSize size{int(width()), int(height())};
+    if (m_pointsValid && m_pointsView == view && m_pointsSize == size)
+        return m_points;
+    m_pointsValid = true;
+    m_pointsView = view;
+    m_pointsSize = size;
+    m_points.clear();
+    if (!m_calculator || size.width() < 4 || m_threeD)
+        return m_points;
+    // Each y = f(x) curve at every other pixel.
+    const int n = std::max(16, size.width() / 2);
+    QList<qreal> xs(n + 1);
+    for (int i = 0; i <= n; ++i)
+        xs[i] = m_xMin + (m_xMax - m_xMin) * i / n;
+    QList<const Curve *> functions;
+    QList<QList<qreal>> ys;
+    for (const Curve &curve : std::as_const(m_compiled)) {
+        if (!curve.visible || curve.shape != CurveShape::Function || !curve.expr || curve.data
+            || curve.kind != Axes::Kind::Line || !curve.error.isEmpty())
+            continue;
+        QList<qreal> values(n + 1);
+        for (int i = 0; i <= n; ++i)
+            values[i] = sample(curve, xs[i]);
+        functions.append(&curve);
+        ys.append(values);
+    }
+    const qreal tolerance = (m_yMax - m_yMin) * 1e-6;
+    // Where g changes sign between a and b, by bisection; nothing at a pole.
+    auto crossing = [&](const std::function<qreal(qreal)> &g, qreal a, qreal b) -> std::optional<qreal> {
+        qreal ga = g(a);
+        for (int round = 0; round < 60; ++round) {
+            const qreal m = (a + b) / 2;
+            const qreal gm = g(m);
+            if (!std::isfinite(gm))
+                return std::nullopt;
+            if ((gm < 0) == (ga < 0)) {
+                a = m;
+                ga = gm;
+            } else {
+                b = m;
+            }
+        }
+        const qreal at = (a + b) / 2;
+        return std::abs(g(at)) <= tolerance ? std::optional<qreal>(at) : std::nullopt;
+    };
+    auto add = [&](const QString &kind, qreal x, qreal y, const QColor &color) {
+        if (m_points.size() < 200 && std::isfinite(x) && std::isfinite(y))
+            m_points.append({kind, QPointF(x, y), color});
+    };
+    for (qsizetype c = 0; c < functions.size(); ++c) {
+        const Curve &curve = *functions[c];
+        const QList<qreal> &y = ys[c];
+        const auto f = [&](qreal x) { return sample(curve, x); };
+        for (int i = 0; i < n; ++i) {
+            if (!std::isfinite(y[i]) || !std::isfinite(y[i + 1]))
+                continue;
+            if (y[i] == 0)
+                add(u"zero"_s, xs[i], 0, curve.color);
+            else if (y[i + 1] != 0 && (y[i] < 0) != (y[i + 1] < 0))
+                if (const auto x = crossing(f, xs[i], xs[i + 1]))
+                    add(u"zero"_s, *x, 0, curve.color);
+            if (i == 0 || !std::isfinite(y[i - 1]))
+                continue;
+            const bool peak = y[i] > y[i - 1] && y[i] >= y[i + 1];
+            const bool dip = y[i] < y[i - 1] && y[i] <= y[i + 1];
+            if (!peak && !dip)
+                continue;
+            // Golden section between the neighbours.
+            qreal a = xs[i - 1];
+            qreal b = xs[i + 1];
+            const qreal ratio = (std::sqrt(5.0) - 1) / 2;
+            const qreal sign = peak ? -1 : 1;
+            for (int round = 0; round < 60; ++round) {
+                const qreal p = b - ratio * (b - a);
+                const qreal q = a + ratio * (b - a);
+                if (sign * f(p) < sign * f(q))
+                    b = q;
+                else
+                    a = p;
+            }
+            const qreal at = (a + b) / 2;
+            add(peak ? u"maximum"_s : u"minimum"_s, at, f(at), curve.color);
+        }
+        // Where it meets the curves after it.
+        for (qsizetype d = c + 1; d < functions.size(); ++d) {
+            const Curve &other = *functions[d];
+            const QList<qreal> &z = ys[d];
+            const auto g = [&](qreal x) { return sample(curve, x) - sample(other, x); };
+            for (int i = 0; i < n; ++i) {
+                const qreal d0 = y[i] - z[i];
+                const qreal d1 = y[i + 1] - z[i + 1];
+                if (!std::isfinite(d0) || !std::isfinite(d1))
+                    continue;
+                if (d0 == 0) {
+                    add(u"intersection"_s, xs[i], y[i], m_axisColor);
+                } else if (d1 != 0 && (d0 < 0) != (d1 < 0)) {
+                    if (const auto x = crossing(g, xs[i], xs[i + 1]))
+                        add(u"intersection"_s, *x, f(*x), m_axisColor);
+                }
+            }
+        }
+    }
+    return m_points;
+}
+
+QVariantList GraphView::points() const
+{
+    QVariantList result;
+    for (const SpecialPoint &point : specialPoints())
+        result.append(QVariantMap{{u"kind"_s, point.kind}, {u"x"_s, point.at.x()}, {u"y"_s, point.at.y()}});
+    return result;
+}
+
+void GraphView::paintPoints(QPainter *painter)
+{
+    for (const SpecialPoint &point : specialPoints()) {
+        const QPointF at = toPixel(point.at);
+        painter->setPen(QPen(ink(point.color), 2));
+        painter->setBrush(m_backgroundColor);
+        painter->drawEllipse(at, 4.5, 4.5);
+    }
+}
+
+qreal GraphView::sample(const Curve &curve, const Number &x, bool exact) const
 {
     if (!curve.expr || !m_calculator)
         return std::nan("");
     if ((std::isfinite(curve.from) && x < curve.from) || (std::isfinite(curve.to) && x > curve.to))
         return std::nan("");
     try {
-        return m_calculator->environment().evaluateWith(curve.expr, u"x"_s, x).number();
+        std::optional<num::Approximate> fast;
+        if (!exact)
+            fast.emplace();
+        return num::toDouble(m_calculator->environment().evaluateWith(curve.expr, u"x"_s, Value(x)).number());
     } catch (const CalcError &) {
         return std::nan("");
     }
 }
 
-QVariantMap GraphView::table(const QString &start, const QString &step, int count) const
+QList<qreal> GraphView::partsAt(const Curve &curve, const Number &t, bool exact) const
 {
-    QVariantMap result;
+    QList<qreal> values;
+    if (!m_calculator || curve.parts.isEmpty())
+        return values;
+    Environment &env = m_calculator->environment();
+    std::optional<num::Approximate> fast;
+    if (!exact)
+        fast.emplace();
+    QHash<QString, Value> frame;
+    for (const QString &name : curve.parameters) {
+        if (name != u"r"_s)
+            frame.insert(name, Value(t));
+    }
+    for (const ExprPtr &part : curve.parts) {
+        try {
+            values.append(num::toDouble(env.evaluateWith(part, frame).number()));
+        } catch (const CalcError &) {
+            values.append(std::nan(""));
+        }
+    }
+    return values;
+}
+
+QList<qreal> GraphView::implicitAt(const Curve &curve, qreal x) const
+{
+    QList<qreal> ys;
+    if (!m_calculator || !curve.implicit)
+        return ys;
+    Environment &env = m_calculator->environment();
+    num::Approximate fast;
+    auto f = [&](qreal y) -> qreal {
+        try {
+            return num::toDouble(env.evaluateWith(curve.implicit, {{u"x"_s, Value(x)}, {u"y"_s, Value(y)}}).number());
+        } catch (const CalcError &) {
+            return std::nan("");
+        }
+    };
+    // Where the lines drawn cross x, each narrowed down by halving
+    // between a pixel below and one above.
+    const qreal pixel = (m_yMax - m_yMin) / std::max(1.0, height());
+    for (const QPolygonF &line : implicitLines(curve)) {
+        for (qsizetype k = 1; k < line.size(); ++k) {
+            const QPointF p = line[k - 1];
+            const QPointF q = line[k];
+            if (p.x() == q.x() || (p.x() - x) * (q.x() - x) > 0)
+                continue;
+            const qreal guess = p.y() + (q.y() - p.y()) * (x - p.x()) / (q.x() - p.x());
+            qreal a = guess - 2 * pixel, b = guess + 2 * pixel;
+            qreal fa = f(a);
+            const qreal fb = f(b);
+            if (!std::isfinite(fa) || !std::isfinite(fb) || (fa > 0) == (fb > 0))
+                continue;
+            for (int i = 0; i < 60 && b - a > 0; ++i) {
+                const qreal m = (a + b) / 2;
+                const qreal fm = f(m);
+                if (!std::isfinite(fm))
+                    break;
+                if ((fm > 0) == (fa > 0)) {
+                    a = m;
+                    fa = fm;
+                } else {
+                    b = m;
+                }
+            }
+            const qreal root = (a + b) / 2;
+            // Once: two pieces meet at a point on x.
+            if (std::none_of(ys.cbegin(), ys.cend(), [&](qreal y) { return std::fabs(y - root) < pixel / 4; }))
+                ys.append(root);
+        }
+    }
+    std::sort(ys.begin(), ys.end());
+    return ys;
+}
+
+GraphView::TableData GraphView::tableData(const QString &start, const QString &step, int count) const
+{
+    TableData data;
     if (!m_calculator)
-        return result;
+        return data;
     Environment &env = m_calculator->environment();
     Number from = 0;
     Number by = 1;
@@ -851,33 +1286,169 @@ QVariantMap GraphView::table(const QString &start, const QString &step, int coun
         };
         from = number(start, 0);
         by = number(step, 1);
-        if (!std::isfinite(from) || !std::isfinite(by) || by == 0)
+        if (!num::isfinite(from) || !num::isfinite(by) || by == 0)
             throw CalcError{u"The table needs a finite start and a step other than 0"_s, 0};
     } catch (const CalcError &error) {
-        result.insert(u"error"_s, error.message);
-        return result;
+        data.error = error.message;
+        return data;
     }
-    // Only the Graph tab's own curves, which come first.
-    QVariantList columns;
+    // The Graph tab's own curves, which come first, of every shape: the
+    // parameter is x, t or θ, whichever they are drawn over.
+    QStringList names;
     for (qsizetype i = 0; i < m_curves.size() && i < m_compiled.size(); ++i) {
         const Curve &curve = m_compiled[i];
-        if (curve.visible && curve.shape == CurveShape::Function && curve.expr)
-            columns.append(int(i));
+        if (!curve.visible || !curve.error.isEmpty())
+            continue;
+        const QString expression = curve.expression;
+        switch (curve.shape) {
+        case CurveShape::Function:
+            if (!curve.expr)
+                continue;
+            names.append(u"x"_s);
+            data.titles.append(expression.contains(u'=') ? expression : u"y = "_s + expression);
+            data.curves.append(int(i));
+            break;
+        case CurveShape::Implicit:
+            if (!curve.implicit)
+                continue;
+            names.append(u"x"_s);
+            data.titles.append(curve.text);
+            data.curves.append(int(i));
+            break;
+        case CurveShape::Parametric:
+            if (curve.parts.size() < 2)
+                continue;
+            names.append(curve.parameters.value(0));
+            data.titles.append(u"x = "_s + curve.partTexts.value(0));
+            data.titles.append(u"y = "_s + curve.partTexts.value(1));
+            data.curves.append({int(i), int(i)});
+            break;
+        case CurveShape::Polar:
+            if (curve.parts.isEmpty())
+                continue;
+            names.append(curve.parameters.value(0));
+            data.titles.append(u"r = "_s + curve.partTexts.value(0));
+            data.curves.append(int(i));
+            break;
+        case CurveShape::Region:
+            continue;
+        }
     }
-    // Six digits, which fit a column.
-    auto text = [](Number v) { return std::isfinite(v) ? QString::number(v, 'g', 6) : u"—"_s; };
-    QVariantList rows;
+    names.removeDuplicates();
+    data.parameter = names.isEmpty() ? u"x"_s : names.join(u", "_s);
+    // Exactly, but for implicit curves, rounded to doubles at the end.
     for (int k = 0; k < count; ++k) {
-        const Number x = from + k * by;
-        QStringList row{text(x)};
-        for (const QVariant &column : std::as_const(columns))
-            row.append(text(sample(m_compiled[column.toInt()], x)));
+        const Number exactKey = from + k * by;
+        const qreal key = num::toDouble(exactKey);
+        data.keys.append(key);
+        QList<QList<qreal>> row;
+        for (qsizetype c = 0; c < data.curves.size(); ++c) {
+            const Curve &curve = m_compiled[data.curves[c]];
+            switch (curve.shape) {
+            case CurveShape::Function:
+                row.append(QList<qreal>{sample(curve, exactKey, true)});
+                break;
+            case CurveShape::Implicit:
+                row.append(implicitAt(curve, key));
+                break;
+            case CurveShape::Parametric: {
+                const QList<qreal> xy = partsAt(curve, exactKey, true);
+                row.append(QList<qreal>{xy.value(0, std::nan(""))});
+                row.append(QList<qreal>{xy.value(1, std::nan(""))});
+                ++c;
+                break;
+            }
+            case CurveShape::Polar:
+                row.append(QList<qreal>{partsAt(curve, exactKey, true).value(0, std::nan(""))});
+                break;
+            case CurveShape::Region:
+                break;
+            }
+        }
+        data.cells.append(row);
+    }
+    return data;
+}
+
+QVariantMap GraphView::table(const QString &start, const QString &step, int count) const
+{
+    const TableData data = tableData(start, step, count);
+    QVariantMap result;
+    result.insert(u"error"_s, data.error);
+    if (!data.error.isEmpty())
+        return result;
+    // Six digits, which fit a column.
+    auto text = [](const QList<qreal> &values) {
+        QStringList parts;
+        for (qreal v : values)
+            parts.append(std::isfinite(v) ? QString::number(v, 'g', 6) : u"—"_s);
+        return parts.isEmpty() ? u"—"_s : parts.join(u", "_s);
+    };
+    QVariantList rows;
+    for (qsizetype k = 0; k < data.keys.size(); ++k) {
+        QStringList row{text({data.keys[k]})};
+        for (const QList<qreal> &cell : data.cells[k])
+            row.append(text(cell));
         rows.append(row);
     }
+    QVariantList columns;
+    for (int curve : data.curves)
+        columns.append(curve);
+    result.insert(u"parameter"_s, data.parameter);
+    result.insert(u"titles"_s, data.titles);
     result.insert(u"columns"_s, columns);
     result.insert(u"rows"_s, rows);
-    result.insert(u"error"_s, QString());
     return result;
+}
+
+QString GraphView::tableText(const QString &start, const QString &step, int count, const QString &separator) const
+{
+    const TableData data = tableData(start, step, count);
+    if (!data.error.isEmpty())
+        return {};
+    // Quoted where a title holds the separator or a quote, as CSV has it.
+    auto field = [&separator](QString text) {
+        if (text.contains(separator) || text.contains(u'"') || text.contains(u'\n')) {
+            text.replace(u'"', u"\"\""_s);
+            text = u'"' + text + u'"';
+        }
+        return text;
+    };
+    auto number = [](qreal v) {
+        return std::isfinite(v) ? QString::number(v, 'g', QLocale::FloatingPointShortest) : QString();
+    };
+    QStringList lines;
+    QStringList header{field(data.parameter)};
+    for (const QString &title : data.titles)
+        header.append(field(title));
+    lines.append(header.join(separator));
+    for (qsizetype k = 0; k < data.keys.size(); ++k) {
+        QStringList row{number(data.keys[k])};
+        for (const QList<qreal> &cell : data.cells[k]) {
+            QStringList values;
+            for (qreal v : cell)
+                values.append(number(v));
+            // The ys of an implicit curve in one field.
+            row.append(values.size() > 1 ? field(values.join(u' ')) : values.value(0));
+        }
+        lines.append(row.join(separator));
+    }
+    return lines.join(u'\n') + u'\n';
+}
+
+QString GraphView::saveTable(const QUrl &file, const QString &start, const QString &step, int count) const
+{
+    const QString text = tableText(start, step, count, u","_s);
+    if (text.isEmpty())
+        return tr("The table has no values to save");
+    QSaveFile out(file.isLocalFile() ? file.toLocalFile() : file.toString());
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return out.errorString();
+    }
+    out.write(text.toUtf8());
+    if (!out.commit())
+        return out.errorString();
+    return {};
 }
 
 QVariantList GraphView::valuesAt(qreal x) const
@@ -919,6 +1490,8 @@ void GraphView::paint(QPainter *painter)
             paintTickLabels(painter);
     }
     paintCurves(painter);
+    if (m_showPoints && !m_polar)
+        paintPoints(painter);
     if (!m_polar && patches)
         paintTickLabels(painter, true);
     if (m_hovering)
@@ -1091,17 +1664,31 @@ void GraphView::paintCurves(QPainter *painter)
         return QPointF(qBound(-reach, pixel.x(), reach), qBound(-limit, pixel.y(), limit));
     };
     auto finite = [](QPointF pixel) { return std::isfinite(pixel.x()) && std::isfinite(pixel.y()); };
+    auto paintImplicit = [&](const Curve &curve) {
+        QPainterPath path;
+        for (const QPolygonF &line : implicitLines(curve)) {
+            path.moveTo(toPixel(line.first()));
+            for (qsizetype k = 1; k < line.size(); ++k)
+                path.lineTo(toPixel(line[k]));
+        }
+        painter->setPen(QPen(ink(curve.color), curve.width, curve.pen, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(path);
+    };
     for (const Curve &curve : std::as_const(m_compiled)) {
-        if (curve.visible && curve.implicit) {
-            QPainterPath path;
-            for (const QPolygonF &line : implicitLines(curve)) {
-                path.moveTo(toPixel(line.first()));
-                for (qsizetype k = 1; k < line.size(); ++k)
-                    path.lineTo(toPixel(line[k]));
+        if (curve.visible && curve.region) {
+            painter->drawImage(QPointF(0, 0), regionImage(curve));
+            painter->save();
+            painter->setClipRegion(curve.regionClip, Qt::IntersectClip);
+            for (const Curve &edge : curve.edges) {
+                if (edge.implicit)
+                    paintImplicit(edge);
             }
-            painter->setPen(QPen(ink(curve.color), curve.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter->setBrush(Qt::NoBrush);
-            painter->drawPath(path);
+            painter->restore();
+            continue;
+        }
+        if (curve.visible && curve.implicit) {
+            paintImplicit(curve);
             continue;
         }
         if (!curve.visible || (!curve.data && !curve.expr))
@@ -1234,7 +1821,7 @@ void GraphView::paintCurves(QPainter *painter)
             qreal lastPy = 0;
             for (int i = 0; i <= samples; ++i) {
                 const qreal x = fromTx(t0 + (t1 - t0) * i / samples);
-                const Number y = sample(curve, x);
+                const qreal y = sample(curve, x);
                 qreal py = toPixelY(y);
                 if (!std::isfinite(py)) {
                     penDown = false;
@@ -1432,6 +2019,19 @@ void GraphView::paintHover(QPainter *painter)
         painter->drawEllipse(at, 4, 4);
     };
     auto number = [](qreal v) { return QString::number(v, 'g', 6); };
+    // A marked point under the pointer says what it is.
+    if (m_showPoints && !m_polar) {
+        for (const SpecialPoint &point : specialPoints()) {
+            const QPointF d = toPixel(point.at) - m_hoverPos;
+            if (d.x() * d.x() + d.y() * d.y() > HoverReach * HoverReach)
+                continue;
+            static const QHash<QString, QString> names = {
+                {u"zero"_s, tr("Zero")}, {u"maximum"_s, tr("Maximum")}, {u"minimum"_s, tr("Minimum")},
+                {u"intersection"_s, tr("Intersection")}};
+            lines.append(u"%1 (%2, %3)"_s.arg(names.value(point.kind), number(point.at.x()), number(point.at.y())));
+            colors.append(ink(point.color));
+        }
+    }
     for (const Curve &curve : std::as_const(m_compiled)) {
         if (!curve.visible)
             continue;
@@ -1482,17 +2082,37 @@ void GraphView::paintHover(QPainter *painter)
             // The point of the series nearest the pointer, if near enough.
             qreal best = HoverReach * HoverReach;
             const QPointF *nearest = nullptr;
-            for (const QPointF &p : curve.points) {
+            qsizetype nearestIndex = -1;
+            for (qsizetype i = 0; i < curve.points.size(); ++i) {
+                const QPointF &p = curve.points[i];
                 const QPointF d = toPixel(p) - m_hoverPos;
                 const qreal distance = d.x() * d.x() + d.y() * d.y();
                 if (distance < best) {
                     best = distance;
                     nearest = &p;
+                    nearestIndex = i;
                 }
             }
             if (nearest) {
                 dot(toPixel(*nearest), color);
-                if (m_polar) {
+                const bool drawnOver = (curve.shape == CurveShape::Parametric || curve.shape == CurveShape::Polar)
+                                       && !curve.parts.isEmpty() && curve.points.size() > 1;
+                if (drawnOver) {
+                    // Where along it: the t of x(t) and y(t), the θ of r(θ).
+                    const qreal t = curve.parameterFrom
+                                    + (curve.parameterTo - curve.parameterFrom) * nearestIndex
+                                          / (curve.points.size() - 1);
+                    const bool degrees = m_calculator && m_calculator->angleUnit() == Calculator::Degrees;
+                    const QString name = curve.parameters.value(0);
+                    const QString at = name == u"theta"_s ? u"θ"_s : name;
+                    if (curve.shape == CurveShape::Polar) {
+                        lines.append(u"%1 = %2%3, r = %4"_s.arg(at, number(t), degrees ? u"°"_s : QString(),
+                                                                 number(partsAt(curve, t).value(0))));
+                    } else {
+                        lines.append(u"%1 = %2: (%3, %4)"_s.arg(at, number(t), number(nearest->x()),
+                                                                number(nearest->y())));
+                    }
+                } else if (m_polar) {
                     qreal angle = qRadiansToDegrees(std::atan2(nearest->y(), nearest->x()));
                     if (angle < 0)
                         angle += 360;
@@ -1527,7 +2147,7 @@ void GraphView::paintHover(QPainter *painter)
         }
         if (!curve.expr)
             continue;
-        const Number y = sample(curve, x);
+        const qreal y = sample(curve, x);
         if (!std::isfinite(y))
             continue;
         const qreal py = toPixelY(y);

@@ -1,5 +1,7 @@
 #include "Lexer.h"
 
+#include "Math.h"
+
 #include <algorithm>
 
 #include <QSet>
@@ -42,7 +44,7 @@ Token readBasedNumber(const QString &s, int start, int base, bool lenient)
         digits = true;
     }
     if (i < s.size() && s[i] == u'.') {
-        Number scale = 1.0 / base;
+        Number scale = Number(1) / base;
         for (++i; i < s.size() && digitValue(s[i], base) >= 0; ++i) {
             value += digitValue(s[i], base) * scale;
             scale /= base;
@@ -95,8 +97,8 @@ Token readDecimalNumber(const QString &s, int start, bool lenient)
     token.text = s.mid(start, i - start);
     token.position = start;
     token.length = i - start;
-    bool ok = false;
-    token.value = token.text.toDouble(&ok);
+    // From the digits, exactly: 0.1 is a tenth, not the double nearest it.
+    const bool ok = num::fromText(token.text, token.value);
     if (!ok) {
         if (!lenient)
             throw CalcError{u"Invalid number %1"_s.arg(token.text), start};
@@ -127,6 +129,33 @@ QList<Token> tokenize(const QString &s, bool lenient)
         }
         Token token;
         token.position = i;
+        // "text", where "" stands for one ".
+        if (c == u'"') {
+            QString text;
+            int j = i + 1;
+            bool closed = false;
+            while (j < s.size()) {
+                if (s[j] == u'"') {
+                    if (j + 1 < s.size() && s[j + 1] == u'"') {
+                        text += u'"';
+                        j += 2;
+                        continue;
+                    }
+                    closed = true;
+                    ++j;
+                    break;
+                }
+                text += s[j++];
+            }
+            if (!closed && !lenient)
+                throw CalcError{u"The text needs its closing \""_s, i};
+            token.type = closed ? Token::String : Token::Unknown;
+            token.text = text;
+            token.length = j - i;
+            tokens.append(token);
+            i = j;
+            continue;
+        }
         if (c.isDigit() || (c == u'.' && i + 1 < s.size() && s[i + 1].isDigit())) {
             if (c == u'0' && i + 1 < s.size()) {
                 const QChar prefix = s[i + 1].toLower();
@@ -150,7 +179,8 @@ QList<Token> tokenize(const QString &s, bool lenient)
             i += tokens.last().length;
             continue;
         }
-        if (isIdentifierStart(c)) {
+        // °C and °F: the degree sign starts their names.
+        if (isIdentifierStart(c) || (c == u'°' && i + 1 < s.size() && s[i + 1].isLetter())) {
             int j = i + 1;
             while (j < s.size() && isIdentifierChar(s[j]))
                 ++j;
@@ -209,6 +239,12 @@ QList<Token> tokenize(const QString &s, bool lenient)
         case u']':
             token.type = Token::RightBracket;
             break;
+        case u'{':
+            token.type = Token::LeftBrace;
+            break;
+        case u'}':
+            token.type = Token::RightBrace;
+            break;
         case u':':
             token.type = Token::Colon;
             break;
@@ -254,6 +290,52 @@ QList<Token> tokenize(const QString &s, bool lenient)
     return tokens;
 }
 
+bool isBlockWord(const QString &name)
+{
+    static const QSet<QString> words = {u"for"_s, u"while"_s, u"if"_s, u"elseif"_s, u"else"_s,
+                                        u"end"_s, u"break"_s, u"continue"_s};
+    return words.contains(name);
+}
+
+namespace {
+
+QStringList split(const QString &text, const QList<Token> &tokens, bool blocks)
+{
+    QStringList statements;
+    int depth = 0;
+    int nesting = 0; // blocks open
+    int start = 0;
+    bool statementStart = true;
+    for (const Token &token : tokens) {
+        const bool opens = blocks && statementStart && depth == 0 && token.type == Token::Identifier
+            && (token.text == u"for"_s || token.text == u"while"_s || token.text == u"if"_s);
+        statementStart = false;
+        if (opens)
+            ++nesting;
+        else if (nesting > 0 && depth == 0 && token.type == Token::Identifier && token.text == u"end"_s)
+            --nesting;
+        if (token.type == Token::LeftParen || token.type == Token::LeftBracket || token.type == Token::LeftBrace)
+            ++depth;
+        else if (token.type == Token::RightParen || token.type == Token::RightBracket
+                 || token.type == Token::RightBrace)
+            depth = std::max(0, depth - 1);
+        if (depth == 0 && (token.type == Token::Semicolon || token.type == Token::Comma))
+            statementStart = true;
+        if ((token.type == Token::Semicolon && depth == 0 && nesting == 0) || token.type == Token::End) {
+            const QString statement = text.mid(start, token.position - start).trimmed();
+            if (!statement.isEmpty())
+                statements.append(statement);
+            start = token.position + 1;
+        }
+    }
+    // A block never closed is no block: if(x > 0, 1, 2) is a call.
+    if (nesting > 0)
+        return {};
+    return statements;
+}
+
+} // namespace
+
 QStringList splitStatements(const QString &text)
 {
     QList<Token> tokens;
@@ -262,20 +344,12 @@ QStringList splitStatements(const QString &text)
     } catch (const CalcError &) {
         return {text.trimmed()};
     }
-    QStringList statements;
-    int depth = 0;
-    int start = 0;
-    for (const Token &token : std::as_const(tokens)) {
-        if (token.type == Token::LeftParen || token.type == Token::LeftBracket)
-            ++depth;
-        else if (token.type == Token::RightParen || token.type == Token::RightBracket)
-            depth = std::max(0, depth - 1);
-        if ((token.type == Token::Semicolon && depth == 0) || token.type == Token::End) {
-            const QString statement = text.mid(start, token.position - start).trimmed();
-            if (!statement.isEmpty())
-                statements.append(statement);
-            start = token.position + 1;
-        }
+    if (std::any_of(tokens.cbegin(), tokens.cend(), [](const Token &t) {
+            return t.type == Token::Identifier && (t.text == u"for"_s || t.text == u"while"_s || t.text == u"if"_s);
+        })) {
+        const QStringList statements = split(text, tokens, true);
+        if (!statements.isEmpty())
+            return statements;
     }
-    return statements;
+    return split(text, tokens, false);
 }

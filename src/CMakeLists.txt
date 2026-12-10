@@ -6,7 +6,11 @@ qt_add_qml_module(reckon_core
     VERSION 1.0
     SOURCES
         core/Number.h
+        core/Math.h core/Math.cpp
+        core/Symbolic.h core/Symbolic.cpp
+        core/TextFunctions.cpp
         core/Units.h core/Units.cpp
+        core/CurrencyRates.h core/CurrencyRates.cpp
         core/Value.h core/Value.cpp
         core/Linear.h core/Linear.cpp
         core/Lexer.h core/Lexer.cpp
@@ -32,7 +36,7 @@ target_include_directories(reckon_core
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core
 )
 # Gui for QColor, which reads the colors scripts plot with.
-target_link_libraries(reckon_core PUBLIC Qt6::Core Qt6::Gui Qt6::Qml)
+target_link_libraries(reckon_core PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Network reckon_boost)
 
 # UI: QML and the custom items, as a library so the UI smoke test can load it.
 set_source_files_properties(qml/AppSettings.qml qml/Icons.qml qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -89,6 +93,7 @@ qt_add_qml_module(reckon_ui
         icons/circle-alert.svg
         icons/code.svg
         icons/copy.svg
+        icons/crosshair.svg
         icons/download.svg
         icons/equal.svg
         icons/eye.svg
@@ -99,10 +104,12 @@ qt_add_qml_module(reckon_ui
         icons/history.svg
         icons/keyboard.svg
         icons/maximize.svg
+        icons/pause.svg
         icons/pencil.svg
         icons/play.svg
         icons/plus.svg
         icons/refresh-cw.svg
+        icons/ruler.svg
         icons/save.svg
         icons/search.svg
         icons/settings.svg

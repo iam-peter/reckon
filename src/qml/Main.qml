@@ -41,6 +41,7 @@ ApplicationWindow {
         resultFormat: AppSettings.calculator.resultFormat
         precision: AppSettings.calculator.precision
         groupDigits: AppSettings.calculator.groupDigits
+        currencyRates: AppSettings.calculator.currencyRates
         // The entry just typed or edited, wherever it is in the history.
         onEvaluated: statusMessage.text = calc.error
     }
@@ -204,8 +205,9 @@ ApplicationWindow {
             Action { text: qsTr("&Variables"); shortcut: "Ctrl+1"; onTriggered: root.showSideTab(0) }
             Action { text: qsTr("&Functions"); shortcut: "Ctrl+2"; onTriggered: root.showSideTab(1) }
             Action { text: qsTr("&Constants"); shortcut: "Ctrl+3"; onTriggered: root.showSideTab(2) }
-            Action { text: qsTr("&History"); shortcut: "Ctrl+4"; onTriggered: root.showSideTab(3) }
-            Action { text: qsTr("&User Functions"); shortcut: "Ctrl+5"; onTriggered: root.showSideTab(4) }
+            Action { text: qsTr("U&nits"); shortcut: "Ctrl+4"; onTriggered: root.showSideTab(3) }
+            Action { text: qsTr("&History"); shortcut: "Ctrl+5"; onTriggered: root.showSideTab(4) }
+            Action { text: qsTr("&User Functions"); shortcut: "Ctrl+6"; onTriggered: root.showSideTab(5) }
             MenuSeparator {}
             Action {
                 text: qsTr("F&ull Screen")
@@ -268,6 +270,14 @@ ApplicationWindow {
                 checkable: true
                 checked: AppSettings.calculator.groupDigits
                 onTriggered: AppSettings.calculator.groupDigits = checked
+            }
+            Action {
+                objectName: "currencyRatesAction"
+                // Takes reckon online once a day, for the ECB's rates.
+                text: qsTr("&Currency Rates")
+                checkable: true
+                checked: AppSettings.calculator.currencyRates
+                onTriggered: AppSettings.calculator.currencyRates = checked
             }
             MenuSeparator {}
             Action { text: qsTr("&Settings…"); shortcut: StandardKey.Preferences; onTriggered: settingsDialog.open() }

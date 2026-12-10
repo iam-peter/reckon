@@ -197,6 +197,10 @@ ColumnLayout {
             Layout.fillHeight: true
             calculator: pane.calculator
             constructions: AppSettings.algebra.constructions ?? []
+            hidden: AppSettings.algebra.hidden ?? []
+            // A point dragged rewrites its construction; eyes hide things.
+            onConstructionsEdited: AppSettings.algebra.constructions = constructions
+            onHiddenEdited: AppSettings.algebra.hidden = hidden
             mode: AppSettings.algebra.mode
             showGrid: AppSettings.algebra.showGrid
             colors: Theme.curves
@@ -220,7 +224,7 @@ ColumnLayout {
             objectName: "algebraInput"
             Layout.fillWidth: true
             font: pane.monoFont
-            placeholderText: qsTr("v = [2, 1]   A = [0 -1; 1 0]   line(p, q)   span(u, w)")
+            placeholderText: qsTr("v = [2, 1]   A = [0 -1; 1 0]   l = line(p, q)   intersect(l, m)")
             // A construction is drawn; anything else goes into the history,
             // where it binds like anything typed there.
             onAccepted: {

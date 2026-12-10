@@ -15,6 +15,10 @@ struct NumberFormat
     int precision = -1;
     // Thousands separated with thin spaces.
     bool groupDigits = false;
+    // The most significant digits automatic precision shows; an array's
+    // elements show at most ElementDigits of them.
+    int digits = 50;
+    static constexpr int ElementDigits = 15;
 };
 
 QString formatNumber(Number value, const NumberFormat &format = {});

@@ -70,6 +70,47 @@ void Worksheet::analyzeSource(Entry &entry, const std::function<bool(const QStri
         return;
     }
     auto type = [&tokens](int i) { return tokens[qMin(i, int(tokens.size()) - 1)].type; };
+    // for, while, if … end: the names assigned in it, k = and v(k) =, in
+    // order.
+    const int count = int(tokens.size());
+    if (count > 2 && type(0) == Token::Identifier
+        && (tokens[0].text == u"for"_s || tokens[0].text == u"while"_s || tokens[0].text == u"if"_s)
+        && tokens[count - 2].type == Token::Identifier && tokens[count - 2].text == u"end"_s) {
+        int depth = 0;
+        bool start = true;
+        for (int i = 0; type(i) != Token::End; ++i) {
+            const Token::Type t = type(i);
+            const bool here = start && depth == 0;
+            start = false;
+            if (t == Token::LeftParen || t == Token::LeftBracket || t == Token::LeftBrace)
+                ++depth;
+            else if (t == Token::RightParen || t == Token::RightBracket || t == Token::RightBrace)
+                depth = std::max(0, depth - 1);
+            if (depth == 0 && (t == Token::Comma || t == Token::Semicolon))
+                start = true;
+            if (t == Token::Identifier && (tokens[i].text == u"for"_s || tokens[i].text == u"else"_s))
+                start = true;
+            if (!here || t != Token::Identifier || isBlockWord(tokens[i].text))
+                continue;
+            bool assigns = type(i + 1) == Token::Assign;
+            if (type(i + 1) == Token::LeftParen) {
+                int inner = 0;
+                for (int k = i + 1; type(k) != Token::End; ++k) {
+                    if (type(k) == Token::LeftParen || type(k) == Token::LeftBracket)
+                        ++inner;
+                    else if (type(k) == Token::RightParen || type(k) == Token::RightBracket)
+                        --inner;
+                    if (inner == 0) {
+                        assigns = type(k + 1) == Token::Assign;
+                        break;
+                    }
+                }
+            }
+            if (assigns && !entry.names.contains(tokens[i].text))
+                entry.names.append(tokens[i].text);
+        }
+        return;
+    }
     // [a, ~, b] =
     if (type(0) == Token::LeftBracket) {
         QStringList names;
@@ -340,6 +381,26 @@ void Worksheet::evaluate(int index)
             }
             m_env->restoreFrames({{{name, previous}}});
         }
+        if (statement.block) {
+            // The names it assigns start as the entries before it left
+            // them: s = 0, then for k = 1:3, s = s + k; end.
+            QHash<QString, Value> frame;
+            for (const AssignTarget &target : statement.targets) {
+                const int before = definerBefore(target.name, index);
+                if (before >= 0) {
+                    note(m_entries[before].name());
+                    ensureEvaluated(before, target.position);
+                    if (m_entries[before].definesFunction)
+                        throw CalcError{u"%1 is a function"_s.arg(target.name), target.position};
+                    if (!m_entries[before].error.isEmpty())
+                        throw CalcError{u"%1 has an error"_s.arg(target.name), target.position};
+                    frame.insert(target.name, valueOf(before, target.name));
+                } else if (m_env->variables().contains(target.name)) {
+                    frame.insert(target.name, m_env->variables().value(target.name));
+                }
+            }
+            m_env->restoreFrames({frame});
+        }
         if (statement.isDefinition()) {
             const QString &name = statement.functionName;
             if (!m_owners.contains(name)) {
@@ -365,9 +426,9 @@ void Worksheet::evaluate(int index)
             }
             // A vector may have NaN and Inf among its elements, as 1 ./ x
             // has at 0.
-            if (!value.isArray() && std::isnan(value.at(0)))
+            if (!value.isArray() && num::isnan(value.at(0)))
                 throw CalcError{u"Not a number"_s};
-            if (!value.isArray() && std::isinf(value.at(0)))
+            if (!value.isArray() && num::isinf(value.at(0)))
                 throw CalcError{u"Result is too large"_s};
             entry.value = value;
             entry.definition.clear();

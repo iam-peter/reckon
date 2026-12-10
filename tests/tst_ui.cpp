@@ -4,9 +4,12 @@
 #include "core/Calculator.h"
 #include "core/ScriptLibrary.h"
 #include "ui/Fonts.h"
+#include "ui/AlgebraView.h"
 #include "ui/GraphView.h"
 
 #include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QPainter>
 #include <QGuiApplication>
 #include <QStyleHints>
@@ -14,6 +17,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSignalSpy>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -107,6 +111,134 @@ private slots:
         QCOMPARE(graph.yStep(), 200.0);
     }
 
+    void algebraConstructions()
+    {
+        Calculator calc;
+        QVERIFY(calc.evaluate(u"p = [1, 0]"_s));
+        QVERIFY(calc.evaluate(u"q = [0, 1]"_s));
+        QQuickWindow window;
+        window.resize(400, 400);
+        AlgebraView view;
+        view.setParentItem(window.contentItem());
+        view.setSize({400, 400});
+        view.setCalculator(&calc);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto info = [&view](const QString &name) {
+            for (const QVariant &entry : view.objects()) {
+                if (entry.toMap().value(u"name"_s).toString() == name)
+                    return entry.toMap().value(u"info"_s).toString();
+            }
+            return u"(none)"_s;
+        };
+        // Named, they are used in the constructions after them: points
+        // as their vectors, lines and planes by name.
+        view.setConstructions({u"l = line([0, 0], [1, 1])"_s, u"m = line(p, q)"_s, u"X = intersect(l, m)"_s,
+                               u"M = midpoint(X, [-1, 0])"_s, u"F = foot([2, 0], l)"_s, u"point(X + [1, 0])"_s});
+        QCOMPARE(info(u"X = intersect(l, m)"_s), u"(0.5, 0.5)"_s);
+        QCOMPARE(info(u"M = midpoint(X, [-1, 0])"_s), u"(-0.25, 0.25)"_s);
+        QCOMPARE(info(u"F = foot([2, 0], l)"_s), u"(1, 1) · distance 1.41421356237"_s);
+        QCOMPARE(info(u"point(X + [1, 0])"_s), u"(1.5, 0.5)"_s);
+        QCOMPARE(view.constructionError(u"intersect(l, l)"_s), u"The lines are parallel"_s);
+        QCOMPARE(view.constructionError(u"p = point([1, 1])"_s), u"p is a variable already"_s);
+        QCOMPARE(view.constructionError(u"l = point([1, 1])"_s), u"l names another construction"_s);
+        QCOMPARE(view.constructionError(u"intersect(l, nothing)"_s), u"nothing is not the name of a line or plane"_s);
+        QVERIFY(view.isConstruction(u"Y = intersect(l, m)"_s));
+
+        // What is hidden is kept, to be saved.
+        QSignalSpy hiddenChanged(&view, &AlgebraView::hiddenChanged);
+        view.setShown(u"M = midpoint(X, [-1, 0])"_s, false);
+        view.setShown(u"p"_s, false);
+        QCOMPARE(view.hidden(), (QStringList{u"M = midpoint(X, [-1, 0])"_s, u"p"_s}));
+        QCOMPARE(hiddenChanged.count(), 2);
+        view.setHidden({});
+        QVERIFY(view.hidden().isEmpty());
+
+        // A vector written out in a construction drags, and the text says
+        // where it went; what is made of it follows.
+        QSignalSpy constructionsChanged(&view, &AlgebraView::constructionsChanged);
+        const auto at = [&view](double x, double y) { return view.toPixel(x, y).toPoint(); };
+        const auto drag = [&window](QPoint from, QPoint to) {
+            QTest::mousePress(&window, Qt::LeftButton, {}, from);
+            for (int step = 1; step <= 8; ++step)
+                QTest::mouseMove(&window, from + (to - from) * step / 8);
+            QTest::mouseRelease(&window, Qt::LeftButton, {}, to);
+        };
+        drag(at(1, 1), at(1.5, 1));
+        QTRY_COMPARE(view.constructions().value(0), u"l = line([0, 0], [1.5, 1])"_s);
+        QVERIFY(constructionsChanged.count() > 0);
+        QCOMPARE(info(u"X = intersect(l, m)"_s), u"(0.6, 0.4)"_s);
+        // A plain variable a construction names drags too.
+        drag(at(0, 1), at(0, 2));
+        QTRY_COMPARE(calc.environment().variable(u"q"_s).source(), u"[0, 2]"_s);
+
+        // In space: a line through a plane, and two planes.
+        view.setConstructions({u"P = plane([0, 0, 0], [1, 0, 0], [0, 1, 0])"_s,
+                               u"Q = plane([0, 0, 0], [1, 0, 0], [0, 0, 1])"_s,
+                               u"k = line([1, 1, 1], [1, 1, 2])"_s, u"intersect(k, P)"_s, u"intersect(P, Q)"_s});
+        QCOMPARE(info(u"intersect(k, P)"_s), u"(1, 1, 0)"_s);
+        QCOMPARE(info(u"intersect(P, Q)"_s), u"through (0, 0, 0), along (1, 0, 0)"_s);
+    }
+
+    void graphRegionsAndPoints()
+    {
+        Calculator calc;
+        GraphView graph;
+        graph.setCalculator(&calc);
+        graph.setSize({400, 400});
+        graph.setRange(-10, 10, -10, 10);
+        graph.setProperty("backgroundColor", QColor(Qt::white));
+        auto curve = [](const QString &expression, const QString &color) {
+            return QVariantMap{{u"expression"_s, expression}, {u"color"_s, color}, {u"visible"_s, true}};
+        };
+        // Inequalities shade where they hold.
+        graph.setCurves({curve(u"x^2 + y^2 <= 16 and y > 0"_s, u"#0000ff"_s), curve(u"-8 < x < -6"_s, u"#ff0000"_s)});
+        QCOMPARE(graph.shapes(), (QStringList{u"region"_s, u"region"_s}));
+        QCOMPARE(graph.errors(), QStringList(2));
+        QImage image(400, 400, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        graph.paint(&painter);
+        painter.end();
+        const auto pixel = [&image](qreal x, qreal y) {
+            return image.pixelColor(qRound((x + 10) / 20 * 400), qRound((10 - y) / 20 * 400));
+        };
+        // Bluish inside the half disc, white below it and outside.
+        QVERIFY(pixel(1.3, 2.3).blue() > 200 && pixel(1.3, 2.3).red() < 230);
+        QCOMPARE(pixel(1.3, -2.3), QColor(Qt::white));
+        QCOMPARE(pixel(5.3, 5.3), QColor(Qt::white));
+        QVERIFY(pixel(-7.3, 8.7).red() > 200 && pixel(-7.3, 8.7).green() < 230);
+        QCOMPARE(pixel(-5.3, 8.7), QColor(Qt::white));
+
+        // Zeros, extrema and where curves meet.
+        graph.setCurves({curve(u"x^2 - 4"_s, u"#0000ff"_s), curve(u"2x - 1"_s, u"#ff0000"_s)});
+        graph.setProperty("showPoints", true);
+        const auto points = [&graph](const QString &kind) {
+            QList<QPointF> found;
+            for (const QVariant &point : graph.points()) {
+                const QVariantMap map = point.toMap();
+                if (map.value(u"kind"_s).toString() == kind)
+                    found.append({map.value(u"x"_s).toDouble(), map.value(u"y"_s).toDouble()});
+            }
+            return found;
+        };
+        const auto near = [](QPointF a, QPointF b) { return std::abs(a.x() - b.x()) + std::abs(a.y() - b.y()) < 1e-6; };
+        QCOMPARE(points(u"minimum"_s).size(), 1);
+        QVERIFY(near(points(u"minimum"_s).first(), {0, -4}));
+        QCOMPARE(points(u"zero"_s).size(), 3);
+        QVERIFY(near(points(u"zero"_s)[0], {-2, 0}));
+        QVERIFY(near(points(u"zero"_s)[1], {2, 0}));
+        QVERIFY(near(points(u"zero"_s)[2], {0.5, 0}));
+        // x² - 4 = 2x - 1 at x = 1 ± 2.
+        const QList<QPointF> crossings = points(u"intersection"_s);
+        QCOMPARE(crossings.size(), 2);
+        QVERIFY(near(crossings[0], {-1, -3}));
+        QVERIFY(near(crossings[1], {3, 5}));
+        // A pole is no zero.
+        graph.setCurves({curve(u"1/x"_s, u"#0000ff"_s)});
+        QVERIFY(graph.points().isEmpty());
+    }
+
     void graphDrawsCurvesOfEveryShape()
     {
         Calculator calc;
@@ -155,15 +287,38 @@ private slots:
         QVERIFY(drawnNear(0, -7, Qt::blue));
         QVERIFY(drawnNear(2, 0.5, Qt::magenta));
         QVERIFY(drawnNear(-0.5, -2, Qt::magenta));
-        // Not the jump across the pole at x = 0.
-        QVERIFY(!drawnNear(0, 5.5, Qt::magenta));
-        QVERIFY(!drawnNear(0, -5.5, Qt::magenta));
-        // A table has the curves y = f(x) only.
+        // Not the jump across the pole at x = 0, where the curve is far.
+        QVERIFY(!drawnNear(0, 0.5, Qt::magenta));
+        QVERIFY(!drawnNear(0, -0.5, Qt::magenta));
+        // But up to within a pixel or so of it: x = 0.11 at y = 9.
+        QVERIFY(drawnNear(1.0 / 9, 9, Qt::magenta));
+        QVERIFY(drawnNear(-1.0 / 9, -9, Qt::magenta));
+        // A table has curves of every shape: x(t) and y(t) in a column
+        // each, and the ys where an implicit curve crosses x.
         QVariantMap table = graph.table(u"-1"_s, u"1/2"_s, 3);
-        QCOMPARE(table.value(u"columns"_s).toList(), QVariantList{0});
+        QCOMPARE(table.value(u"parameter"_s).toString(), u"x, t, θ"_s);
+        QCOMPARE(table.value(u"columns"_s).toList(), (QVariantList{0, 1, 1, 2, 3, 4}));
+        QCOMPARE(table.value(u"titles"_s).toStringList(),
+                 (QStringList{u"y = 8"_s, u"x = 3cos(t)"_s, u"y = 3sin(t)"_s, u"r = 5"_s, u"x^2 + y^2 = 49"_s,
+                              u"1/x = y"_s}));
         QCOMPARE(table.value(u"rows"_s).toList(),
-                 (QVariantList{QStringList{u"-1"_s, u"8"_s}, QStringList{u"-0.5"_s, u"8"_s},
-                               QStringList{u"0"_s, u"8"_s}}));
+                 (QVariantList{QStringList{u"-1"_s, u"8"_s, u"1.62091"_s, u"-2.52441"_s, u"5"_s, u"-6.9282, 6.9282"_s,
+                                           u"-1"_s},
+                               QStringList{u"-0.5"_s, u"8"_s, u"2.63275"_s, u"-1.43828"_s, u"5"_s,
+                                           u"-6.98212, 6.98212"_s, u"-2"_s},
+                               QStringList{u"0"_s, u"8"_s, u"3"_s, u"0"_s, u"5"_s, u"-7, 7"_s, u"—"_s}}));
+        // As text to copy, or CSV, with every digit of a double.
+        const QStringList csv = graph.tableText(u"-1"_s, u"1/2"_s, 3, u","_s).split(u'\n');
+        QCOMPARE(csv.value(0), u"\"x, t, θ\",y = 8,x = 3cos(t),y = 3sin(t),r = 5,x^2 + y^2 = 49,1/x = y"_s);
+        QCOMPARE(csv.value(1), u"-1,8,1.620906917604419,-2.5244129544236897,5,-6.928203230275509 6.928203230275509,-1"_s);
+        QCOMPARE(csv.value(3), u"0,8,3,0,5,-7 7,"_s);
+        QVERIFY(graph.tableText(u"0"_s, u"1"_s, 2, u"\t"_s).startsWith(u"x, t, θ\ty = 8\t"_s));
+        QTemporaryDir dir;
+        const QUrl file = QUrl::fromLocalFile(dir.filePath(u"table.csv"_s));
+        QCOMPARE(graph.saveTable(file, u"-1"_s, u"1/2"_s, 3), QString());
+        QFile saved(file.toLocalFile());
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(saved.readAll()).split(u'\n').value(1), csv.value(1));
         graph.setCurves({curve(u"1/x"_s, u"#000000"_s), curve(u"sqrt(x)"_s, u"#000000"_s)});
         table = graph.table(u"0"_s, u"pi"_s, 2);
         QCOMPARE(table.value(u"rows"_s).toList(),
@@ -297,9 +452,10 @@ private slots:
         QTRY_COMPARE(calc->history()->count(), 8);
         QVERIFY(QMetaObject::invokeMethod(graphPane, "addCurve", Q_ARG(QString, u"f(x)"_s), Q_ARG(QString, QString())));
         type(window, u"2 ans"_s);
-        QTRY_COMPARE(preview->property("text").toString(), u"10.6666666666667"_s);
+        QTRY_COMPARE(preview->property("text").toString(), u"10.666666666666666666666666666666666666666666666667"_s);
         screenshot(window, u"main"_s);
         QTest::keyClick(window, Qt::Key_Escape);
+
 
         // The bit field: the bits of what is typed, which clicks flip.
         QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
@@ -374,6 +530,16 @@ private slots:
         screenshot(window, u"curves"_s);
         graphSettings->setProperty("showTable", false);
         graphSettings->setProperty("tableStep", u"1"_s);
+        QVERIFY(QMetaObject::invokeMethod(graphPane, "clear"));
+        for (const QString &expression : {u"x^2/4 - 4"_s, u"x - 1"_s, u"x^2 + y^2 <= 16 and y > 0"_s})
+            QVERIFY(QMetaObject::invokeMethod(graphPane, "addCurve", Q_ARG(QString, expression), Q_ARG(QString, QString())));
+        graphSettings->setProperty("showPoints", true);
+        QTest::qWait(150);
+        auto *pointsButton = window->findChild<QQuickItem *>(u"pointsButton"_s);
+        QVERIFY(pointsButton);
+        QVERIFY(pointsButton->property("checked").toBool());
+        QTRY_COMPARE(graph->property("showPoints").toBool(), true);
+        graphSettings->setProperty("showPoints", false);
         QVERIFY(QMetaObject::invokeMethod(graphPane, "clear"));
         for (const QVariant &curve : ownGraph) {
             const QVariantMap map = curve.toMap();
@@ -915,6 +1081,49 @@ private slots:
         QVERIFY(moved[2].toDouble() > 3);
         QVERIFY((at3(moved[0].toDouble(), moved[1].toDouble(), moved[2].toDouble()) - (tipStart + QPoint(0, -40)))
                     .manhattanLength() < 6);
+
+        // A plain number a curve reads gets a slider, which sets it, and
+        // plays it.
+        QVERIFY(calc->evaluate(u"amp = 2"_s));
+        QVERIFY(QMetaObject::invokeMethod(graphPane, "addCurve", Q_ARG(QString, u"amp sin(x)"_s), Q_ARG(QString, QString())));
+        QQuickItem *ampSlider = nullptr;
+        QTRY_VERIFY((ampSlider = [&]() -> QQuickItem * {
+            for (QQuickItem *item : itemsUnder(window->contentItem())) {
+                if (item->objectName() == u"slider_amp"_s)
+                    return item;
+            }
+            return nullptr;
+        }()));
+        QCOMPARE(ampSlider->property("to").toDouble(), 5.0);
+        QVERIFY(QMetaObject::invokeMethod(graphPane, "setSlider", Q_ARG(int, 0), Q_ARG(double, 3.14159)));
+        QTRY_COMPARE(calc->preview(u"amp"_s), u"3.14"_s);
+        QQuickItem *play = nullptr;
+        for (QQuickItem *item : itemsUnder(window->contentItem())) {
+            if (item->objectName() == u"play_amp"_s)
+                play = item;
+        }
+        QVERIFY(play);
+        pages->setProperty("currentIndex", 1);
+        QTRY_VERIFY(play->isVisible());
+        click(play);
+        QTRY_VERIFY(calc->preview(u"amp"_s) != u"3.14"_s);
+        click(play);
+
+        // Several outputs show each, under its name.
+        pages->setProperty("currentIndex", 0);
+        QVERIFY(calc->evaluate(u"[V, D] = eig([2 1; 1 2])"_s));
+        QQuickItem *outputs = nullptr;
+        QTRY_VERIFY((outputs = [&]() -> QQuickItem * {
+            for (QQuickItem *item : itemsUnder(window->contentItem())) {
+                if (item->objectName() == u"outputList"_s && item->isVisible())
+                    return item;
+            }
+            return nullptr;
+        }()));
+        QTRY_VERIFY(outputs->height() > 60);
+        // Wherever the list was, the new entry comes into view.
+        QTRY_VERIFY(outputs->mapToScene({0, 0}).y() > 0
+                    && outputs->mapToScene({0, outputs->height()}).y() < window->height() - 100);
 
         window->close();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.isEmpty() ? QString() : warnings.first().toString()));

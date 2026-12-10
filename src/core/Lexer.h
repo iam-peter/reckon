@@ -16,6 +16,9 @@ struct Token
         RightParen,
         LeftBracket,
         RightBracket,
+        LeftBrace, // { of a cell, {1, "a"}, and of c{2}
+        RightBrace,
+        String, // "text", its text without the quotes, "" read as one "
         Colon,
         Comma,
         Semicolon,
@@ -42,9 +45,14 @@ struct Token
 // the highlighter, which colors what it can).
 QList<Token> tokenize(const QString &expression, bool lenient = false);
 
+// for, while and if start a block that end closes; else, elseif, break
+// and continue go inside one. As statements, they are no names.
+bool isBlockWord(const QString &name);
+
 // A line of statements apart by semicolons, as MATLAB writes them,
 // v = 0:10; v(v > 6): each statement, trimmed, empty ones left out. The
-// semicolons inside brackets and parentheses separate rows and stay.
+// semicolons inside brackets and parentheses separate rows and stay, and
+// so do those inside a block, for k = 1:3; s = s + k; end.
 // What does not tokenize is one statement.
 QStringList splitStatements(const QString &text);
 

@@ -1,4 +1,5 @@
 #include "Axes.h"
+#include "Math.h"
 
 #include <algorithm>
 #include <cmath>
@@ -92,7 +93,7 @@ bool Axes::fitted() const
     if (m_xLog || m_yLog || m_equal || m_tight || m_polar || threeD())
         return true;
     for (double limit : m_limits) {
-        if (!std::isnan(limit))
+        if (!num::isnan(limit))
             return true;
     }
     for (const Series &s : m_series) {
@@ -230,12 +231,12 @@ std::pair<double, double> Axes::colorRange() const
 {
     double low = m_colorLimits[0];
     double high = m_colorLimits[1];
-    if (std::isnan(low) || std::isnan(high)) {
+    if (num::isnan(low) || num::isnan(high)) {
         double min = std::numeric_limits<double>::infinity();
         double max = -min;
         for (const Series &series : m_series) {
             for (double v : series.colorValues) {
-                if (std::isfinite(v)) {
+                if (num::isfinite(v)) {
                     min = std::min(min, v);
                     max = std::max(max, v);
                 }
@@ -248,9 +249,9 @@ std::pair<double, double> Axes::colorRange() const
             min -= 0.5;
             max += 0.5;
         }
-        if (std::isnan(low))
-            low = std::isnan(high) || min < high ? min : high - 1;
-        if (std::isnan(high))
+        if (num::isnan(low))
+            low = num::isnan(high) || min < high ? min : high - 1;
+        if (num::isnan(high))
             high = max > low ? max : low + 1;
     }
     return {low, high};

@@ -1,4 +1,5 @@
 #include "Figure.h"
+#include "Math.h"
 
 #include "Colormap.h"
 #include "Contours.h"
@@ -371,9 +372,9 @@ QString splitOptions(const QVariantList &args, qsizetype start, const QStringLis
 // The step nearest `rough` that is 1, 2 or 5 times a power of ten.
 double niceWidth(double rough)
 {
-    if (!(rough > 0) || !std::isfinite(rough))
+    if (!(rough > 0) || !num::isfinite(rough))
         return 1;
-    const double power = std::pow(10.0, std::floor(std::log10(rough)));
+    const double power = num::pow(10.0, num::floor(num::log10(rough)));
     const double normalized = rough / power;
     if (normalized < 1.5)
         return power;
@@ -386,7 +387,7 @@ double niceWidth(double rough)
 
 bool isWholeNumber(const QVariant &value)
 {
-    return isNumber(value) && std::isfinite(value.toDouble()) && value.toDouble() == std::floor(value.toDouble());
+    return isNumber(value) && num::isfinite(value.toDouble()) && value.toDouble() == num::floor(value.toDouble());
 }
 
 } // namespace
@@ -456,7 +457,7 @@ QString Figure::plot(const QVariantList &args, const QString &kind)
             if (polar) {
                 // Angle and radius, kept as where they land.
                 for (QPointF &p : points)
-                    p = QPointF(p.y() * std::cos(p.x()), p.y() * std::sin(p.x()));
+                    p = QPointF(p.y() * num::cos(p.x()), p.y() * num::sin(p.x()));
             }
             series.points = points;
             series.isData = true;
@@ -523,8 +524,8 @@ QString Figure::fplot(const QJSValue &args)
             series.to = to;
         } else {
             // A JavaScript function can only be sampled here.
-            const double a = std::isnan(from) ? DefaultFrom : from;
-            const double b = std::isnan(to) ? DefaultTo : to;
+            const double a = num::isnan(from) ? DefaultFrom : from;
+            const double b = num::isnan(to) ? DefaultTo : to;
             series.isData = true;
             // Its name, as the script gave it; data1 and so on for none.
             const QJSValue name = function.property(u"label"_s);
@@ -600,10 +601,10 @@ QString Figure::scatterWith(const QVariantList &args, const QList<double> *zs)
                 return u"scatter's sizes are areas above 0"_s;
         }
         if (sizes->size() == 1) {
-            series.markerSize = std::sqrt(sizes->first());
+            series.markerSize = num::sqrt(sizes->first());
         } else {
             for (double size : *sizes)
-                series.sizes.append(std::sqrt(size));
+                series.sizes.append(num::sqrt(size));
         }
         ++i;
     }
@@ -752,14 +753,14 @@ QString Figure::bar(const QVariantList &args, bool horizontal)
             const double at = xs[g] + offset;
             double from = base;
             double to = value;
-            if (stacked && std::isfinite(value)) {
+            if (stacked && num::isfinite(value)) {
                 double &stack = value >= 0 ? above[g] : below[g];
                 from = stack;
                 to = stack + value - base;
                 stack = to;
             }
             series.points.append(horizontal ? QPointF(to, at) : QPointF(at, to));
-            if (!std::isfinite(value))
+            if (!num::isfinite(value))
                 continue;
             const QRectF bar = horizontal ? QRectF(QPointF(from, at - slot / 2), QPointF(to, at + slot / 2))
                                           : QRectF(QPointF(at - slot / 2, from), QPointF(at + slot / 2, to));
@@ -782,7 +783,7 @@ QVariantMap Figure::histogram(const QVariantList &args)
         return failure(u"Expected numbers or arrays of them"_s);
     QList<double> values;
     for (double v : *raw) {
-        if (std::isfinite(v))
+        if (num::isfinite(v))
             values.append(v);
     }
     qsizetype i = 1;
@@ -843,7 +844,7 @@ QVariantMap Figure::histogram(const QVariantList &args)
                     return failure(u"BinWidth needs a positive number"_s);
             } else if (lo == hi) {
                 binWidth = 1;
-            } else if (std::all_of(values.cbegin(), values.cend(), [](double v) { return v == std::floor(v); })
+            } else if (std::all_of(values.cbegin(), values.cend(), [](double v) { return v == num::floor(v); })
                        && hi - lo <= 50) {
                 // Whole numbers, not many: a bin for each, centered on
                 // it, as MATLAB has them.
@@ -858,8 +859,8 @@ QVariantMap Figure::histogram(const QVariantList &args)
                 double variance = 0;
                 for (double v : std::as_const(values))
                     variance += (v - mean) * (v - mean);
-                const double sigma = values.size() > 1 ? std::sqrt(variance / double(values.size() - 1)) : 0;
-                binWidth = sigma > 0 ? 3.5 * sigma * std::pow(double(values.size()), -1.0 / 3) : (hi - lo) / 10;
+                const double sigma = values.size() > 1 ? num::sqrt(variance / double(values.size() - 1)) : 0;
+                binWidth = sigma > 0 ? 3.5 * sigma * num::pow(double(values.size()), -1.0 / 3) : (hi - lo) / 10;
                 binWidth = niceWidth(binWidth);
             }
             if (edges.isEmpty()) {
@@ -867,8 +868,8 @@ QVariantMap Figure::histogram(const QVariantList &args)
                     lo -= binWidth / 2;
                     hi += binWidth / 2;
                 }
-                const double start = std::floor(lo / binWidth) * binWidth;
-                const double count = std::max(1.0, std::ceil((hi - start) / binWidth - 1e-9));
+                const double start = num::floor(lo / binWidth) * binWidth;
+                const double count = std::max(1.0, num::ceil((hi - start) / binWidth - 1e-9));
                 if (count > 10000)
                     return failure(u"That would make more than 10000 bins"_s);
                 for (int k = 0; k <= int(count); ++k)
@@ -1053,7 +1054,7 @@ QString Figure::area(const QVariantList &args)
             const double top = s == 0 ? value : stack[k] + value;
             series.lower.append(stack[k]);
             series.points.append({xs[k], top});
-            if (std::isfinite(top))
+            if (num::isfinite(top))
                 stack[k] = top;
         }
         added.append(series);
@@ -1076,7 +1077,7 @@ QString Figure::subplot(const QVariantList &args)
         return u"subplot's position is a number or a list of them"_s;
     QRectF cell;
     for (double p : *positions) {
-        if (p != std::floor(p) || p < 1 || p > rowCount * columnCount)
+        if (p != num::floor(p) || p < 1 || p > rowCount * columnCount)
             return u"subplot's position is from 1 to %1"_s.arg(rowCount * columnCount);
         const int index = int(p) - 1;
         const QRectF one(double(index % columnCount) / columnCount, double(index / columnCount) / rowCount,
@@ -1084,8 +1085,8 @@ QString Figure::subplot(const QVariantList &args)
         cell = cell.isNull() ? one : cell.united(one);
     }
     auto same = [](const QRectF &a, const QRectF &b) {
-        return std::fabs(a.x() - b.x()) < 1e-9 && std::fabs(a.y() - b.y()) < 1e-9
-               && std::fabs(a.width() - b.width()) < 1e-9 && std::fabs(a.height() - b.height()) < 1e-9;
+        return num::fabs(a.x() - b.x()) < 1e-9 && num::fabs(a.y() - b.y()) < 1e-9
+               && num::fabs(a.width() - b.width()) < 1e-9 && num::fabs(a.height() - b.height()) < 1e-9;
     };
     for (Axes *axes : std::as_const(m_axes)) {
         if (same(axes->cell(), cell)) {
@@ -1227,11 +1228,11 @@ QString Figure::setAxis(const QVariantList &args)
                 return u"axis takes [xmin, xmax, ymin, ymax] or [xmin, xmax, ymin, ymax, zmin, zmax]"_s;
             QList<double> v = *values;
             for (double &one : v) {
-                if (std::isinf(one))
+                if (num::isinf(one))
                     one = Axes::Auto;
             }
             for (int k = 0; k < v.size(); k += 2) {
-                if (!std::isnan(v[k]) && !std::isnan(v[k + 1]) && !(v[k] < v[k + 1]))
+                if (!num::isnan(v[k]) && !num::isnan(v[k + 1]) && !(v[k] < v[k + 1]))
                     return u"axis needs each min below its max"_s;
             }
             limits = v.mid(0, 4);
@@ -1284,15 +1285,15 @@ QString Figure::setLimits(int axis, const QVariant &value)
         const auto values = vector(value);
         if (!values || values->size() != 2)
             return u"%1 takes [min, max] or \"auto\""_s.arg(name);
-        low = std::isinf((*values)[0]) ? Axes::Auto : (*values)[0];
-        high = std::isinf((*values)[1]) ? Axes::Auto : (*values)[1];
-        if (!std::isnan(low) && !std::isnan(high) && !(low < high))
+        low = num::isinf((*values)[0]) ? Axes::Auto : (*values)[0];
+        high = num::isinf((*values)[1]) ? Axes::Auto : (*values)[1];
+        if (!num::isnan(low) && !num::isnan(high) && !(low < high))
             return u"%1 needs min < max"_s.arg(name);
     }
     Axes *axes = current();
     if (axis == 2) {
         // Polar axes here start at the middle.
-        if (!std::isnan(low) && low != 0)
+        if (!num::isnan(low) && low != 0)
             return u"rlim starts at 0 here, such as rlim([0, 2])"_s;
         axes->setRLimit(high);
         return {};
@@ -1363,7 +1364,7 @@ QString placesOf(const QVariant &value, qsizetype count, bool across, QList<doub
                       : u"y has %1 values for %2 rows"_s.arg(result.size()).arg(count);
     }
     for (double v : std::as_const(result)) {
-        if (!std::isfinite(v))
+        if (!num::isfinite(v))
             return across ? u"x needs finite numbers"_s : u"y needs finite numbers"_s;
     }
     *places = result;
@@ -1379,7 +1380,7 @@ QString cellsOf(const QVariant *value, qsizetype count, double *from, double *to
     if (!value)
         return {};
     const auto parsed = vector(*value);
-    if (!parsed || parsed->isEmpty() || !std::isfinite(parsed->first()) || !std::isfinite(parsed->last()))
+    if (!parsed || parsed->isEmpty() || !num::isfinite(parsed->first()) || !num::isfinite(parsed->last()))
         return u"An image's x and y are its first and last centers, such as [0, 1]"_s;
     *from = parsed->first();
     *to = parsed->size() == 1 ? parsed->first() + double(count - 1) : parsed->last();
@@ -1584,7 +1585,7 @@ QString Figure::contour(const QVariantList &args, bool filled)
     double zMin = std::numeric_limits<double>::infinity();
     double zMax = -zMin;
     for (double z : std::as_const(grid.z)) {
-        if (std::isfinite(z)) {
+        if (num::isfinite(z)) {
             zMin = std::min(zMin, z);
             zMax = std::max(zMax, z);
         }
@@ -1635,14 +1636,14 @@ QString Figure::contour(const QVariantList &args, bool filled)
         if (!(step > 0) || (zMax - zMin) / step > 1000)
             return u"LevelStep needs a positive number, at most 1000 levels apart"_s;
         levels.clear();
-        for (double v = std::ceil(zMin / step) * step; v <= zMax; v += step)
-            levels.append(std::round(v / step) * step);
+        for (double v = num::ceil(zMin / step) * step; v <= zMax; v += step)
+            levels.append(num::round(v / step) * step);
         chosen = true;
     }
     if (!chosen)
         levels = Contours::levels(zMin, zMax);
     for (double level : std::as_const(levels)) {
-        if (!std::isfinite(level))
+        if (!num::isfinite(level))
             return u"The levels need finite numbers"_s;
     }
     std::sort(levels.begin(), levels.end());
@@ -1738,8 +1739,8 @@ QString Figure::setColorLimits(const QVariant &value)
         if (!given || given->size() != 2)
             return u"clim takes [low, high] or \"auto\""_s;
         for (int k = 0; k < 2; ++k)
-            limits[k] = std::isinf((*given)[k]) ? Axes::Auto : (*given)[k];
-        if (!std::isnan(limits[0]) && !std::isnan(limits[1]) && !(limits[0] < limits[1]))
+            limits[k] = num::isinf((*given)[k]) ? Axes::Auto : (*given)[k];
+        if (!num::isnan(limits[0]) && !num::isnan(limits[1]) && !(limits[0] < limits[1]))
             return u"clim needs low < high"_s;
     }
     current()->setColorLimits(limits);
@@ -1764,7 +1765,7 @@ QString Figure::setTicks(int axis, const QVariant &value)
         if (!given)
             return u"%1 takes increasing numbers or \"auto\""_s.arg(name);
         for (qsizetype k = 0; k < given->size(); ++k) {
-            if (!std::isfinite((*given)[k]) || (k > 0 && !((*given)[k] > (*given)[k - 1])))
+            if (!num::isfinite((*given)[k]) || (k > 0 && !((*given)[k] > (*given)[k - 1])))
                 return u"%1 takes increasing numbers or \"auto\""_s.arg(name);
         }
         ticks = *given;
@@ -1977,7 +1978,7 @@ QString Figure::setView(const QVariantList &args)
     if (values.size() == 1 && values[0] == 2) {
         azimuth = 0;
         elevation = 90;
-    } else if (values.size() == 2 && std::isfinite(values[0]) && std::isfinite(values[1])) {
+    } else if (values.size() == 2 && num::isfinite(values[0]) && num::isfinite(values[1])) {
         azimuth = values[0];
         elevation = std::clamp(values[1], -90.0, 90.0);
     } else if (!(values.size() == 1 && values[0] == 3)) {

@@ -53,6 +53,9 @@ class AlgebraView : public QQuickPaintedItem
     // point(p), line(p, q) and so on, each drawn after the variables and
     // listed with them, as kind "construction".
     Q_PROPERTY(QStringList constructions READ constructions WRITE setConstructions NOTIFY constructionsChanged)
+    // The names of what is hidden, vectors, matrices and constructions,
+    // to keep for the next time.
+    Q_PROPERTY(QStringList hidden READ hidden WRITE setHidden NOTIFY hiddenChanged)
     // A click on the canvas, not on a tip, makes a new vector there.
     Q_PROPERTY(bool addMode MEMBER m_addMode NOTIFY addModeChanged)
 
@@ -72,6 +75,8 @@ public:
     double scale() const { return m_scale; }
     QStringList constructions() const { return m_constructionTexts; }
     void setConstructions(const QStringList &constructions);
+    QStringList hidden() const;
+    void setHidden(const QStringList &hidden);
 
     // Whether the text is a construction, line(p, q) say, rather than
     // something for the calculator.
@@ -96,6 +101,10 @@ signals:
     void viewChanged();
     void styleChanged();
     void constructionsChanged();
+    void hiddenChanged();
+    // Changed here, by a drag or an eye clicked, rather than set: to save.
+    void constructionsEdited();
+    void hiddenEdited();
     void addModeChanged();
     // A vector made by a click in add mode.
     void vectorAdded(const QString &name);
@@ -122,11 +131,23 @@ private:
         bool plain = false;
     };
     using Point = std::array<double, 3>;
+    // A point of a construction that a drag moves: a vector written out
+    // in it, or a plain variable it names.
+    struct Handle
+    {
+        int argument = 0;
+        QString variable; // empty: the text of the argument is written again
+        Point point{};
+    };
     struct Construction
     {
         QString text;
-        QString kind; // point, line, plane or span
+        QString name; // P of P = point(…), which other constructions use
+        QString call; // as typed: intersect, midpoint, …
+        QStringList arguments;
+        QString kind; // what is drawn: point, line, plane or span
         QList<Point> points;
+        QList<Handle> handles;
         int size = 2;
         QColor color;
         bool shown = true;
@@ -139,6 +160,10 @@ private:
     {
         QString name;
         int column = -1; // the matrix column, -1 for a vector
+        // A construction's handle: which construction, and which of its
+        // handles.
+        int construction = -1;
+        int handle = -1;
         double point[3] = {0, 0, 0};
         QColor color;
         bool plain = false;
@@ -155,7 +180,8 @@ private:
     void drag(const Tip &tip, QPointF pixel);
     // Pixels per unit in 3D.
     double scale3D() const;
-    Construction build(const QString &text) const;
+    // The construction of the text, with the named ones before it.
+    Construction build(const QString &text, const QList<Construction> &before) const;
     // A new vector where the pixel is, in 3D in the plane facing the
     // viewer through the origin.
     void addVectorAt(QPointF pixel);

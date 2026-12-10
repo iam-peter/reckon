@@ -35,6 +35,222 @@ Value withUnit(const Value &v, const Dimension &dimension)
     return dimension.isNone() ? v : v.withDimension(dimension);
 }
 
+// What `if` and `while` take as true: numbers, none of them zero, or
+// text that is not empty.
+bool isTrue(const Value &value, int position)
+{
+    if (value.isText())
+        return !value.text().isEmpty();
+    if (!value.isNumeric())
+        throw CalcError{u"A condition is a number, not %1"_s.arg(value.kindName()), position};
+    if (value.isEmpty())
+        return false;
+    for (qsizetype i = 0; i < value.size(); ++i) {
+        if (value.at(i) == 0 || num::isnan(value.at(i)))
+            return false;
+    }
+    return true;
+}
+
+// A number or text as it goes into text: ["x = " 2] is "x = 2".
+QString textOf(const Value &value, int position)
+{
+    if (value.isText())
+        return value.text();
+    if (value.isDate())
+        return dateText(value.seconds());
+    if (value.isNumeric() && !value.isArray()) {
+        const QString number = num::shortText(value.scaled().at(0));
+        return value.hasUnit() ? number + u' ' + value.unit() : number;
+    }
+    throw CalcError{u"%1 does not go into text"_s.arg(value.kindName().replace(0, 1, value.kindName().at(0).toUpper())),
+                    position};
+}
+
+Dimension timeDimension()
+{
+    Dimension time;
+    time.exponents[2] = 1;
+    return time;
+}
+
+struct TextExpr : Expr
+{
+    QString text;
+    Value evaluate(Environment &) const override { return Value::text(text); }
+};
+
+// {1, "a"; [1 2], {}}: values of any kind, in rows as a matrix has them.
+struct CellExpr : Expr
+{
+    QList<QList<ExprPtr>> rows;
+    Value evaluate(Environment &env) const override
+    {
+        QList<QList<Value>> values;
+        for (const QList<ExprPtr> &row : rows) {
+            if (row.isEmpty())
+                continue;
+            QList<Value> items;
+            for (const ExprPtr &element : row)
+                items.append(element->evaluate(env));
+            if (!values.isEmpty() && items.size() != values.first().size())
+                throw CalcError{u"Rows need as many places, not %1 and %2"_s.arg(values.first().size()).arg(items.size()),
+                                position};
+            values.append(items);
+        }
+        const qsizetype height = values.size();
+        const qsizetype width = values.isEmpty() ? 0 : values.first().size();
+        QList<Value> items;
+        for (qsizetype c = 0; c < width; ++c)
+            for (qsizetype r = 0; r < height; ++r)
+                items.append(values[r][c]);
+        return Value::cell(items, height, width);
+    }
+};
+
+// k = 1 in a block: into the block's frame, not the history's variables.
+struct LocalAssignExpr : Expr
+{
+    QString name;
+    ExprPtr value;
+    Value evaluate(Environment &env) const override
+    {
+        const Value result = value->evaluate(env);
+        env.setLocal(name, result);
+        return result;
+    }
+};
+
+// break and continue, caught by the loop around them.
+struct BlockSignal
+{
+    bool isBreak = true;
+    int position = 0;
+};
+
+struct SignalExpr : Expr
+{
+    bool isBreak = true;
+    Value evaluate(Environment &) const override { throw BlockSignal{isBreak, position}; }
+};
+
+// The statements of a block, one after the other: the last one's value.
+Value runAll(const QList<ExprPtr> &statements, Environment &env, Value last)
+{
+    for (const ExprPtr &statement : statements)
+        last = statement->evaluate(env);
+    return last;
+}
+
+// A loop stops after this many rounds, for a condition that stays true.
+constexpr int MaxRounds = 1'000'000;
+
+struct IfExpr : Expr
+{
+    QList<std::pair<ExprPtr, QList<ExprPtr>>> branches;
+    QList<ExprPtr> otherwise;
+    Value evaluate(Environment &env) const override
+    {
+        for (const auto &[condition, body] : branches) {
+            if (isTrue(condition->evaluate(env), condition->position))
+                return runAll(body, env, Value::matrix(0, 0, {}));
+        }
+        return runAll(otherwise, env, Value::matrix(0, 0, {}));
+    }
+};
+
+struct ForExpr : Expr
+{
+    QString name;
+    ExprPtr range;
+    QList<ExprPtr> body;
+    Value evaluate(Environment &env) const override
+    {
+        const Value over = range->evaluate(env);
+        // A row's elements, a matrix' columns, a cell's values.
+        QList<Value> steps;
+        if (over.isCell()) {
+            steps = over.cells();
+        } else if (over.isNumeric() && over.isArray()) {
+            for (qsizetype c = 0; c < over.cols(); ++c) {
+                QList<Number> column;
+                for (qsizetype r = 0; r < over.rows(); ++r)
+                    column.append(over.at(r, c));
+                const Value step = column.size() == 1 ? Value(column.first()) : Value::column(column);
+                steps.append(over.hasUnit() ? step.withDimension(over.dimension()) : step);
+            }
+        } else {
+            steps.append(over);
+        }
+        Value last = Value::matrix(0, 0, {});
+        for (const Value &step : std::as_const(steps)) {
+            env.setLocal(name, step);
+            try {
+                last = runAll(body, env, last);
+            } catch (const BlockSignal &signal) {
+                if (signal.isBreak)
+                    break;
+            }
+        }
+        return last;
+    }
+};
+
+struct WhileExpr : Expr
+{
+    ExprPtr condition;
+    QList<ExprPtr> body;
+    Value evaluate(Environment &env) const override
+    {
+        Value last = Value::matrix(0, 0, {});
+        for (int round = 0; isTrue(condition->evaluate(env), condition->position); ++round) {
+            if (round == MaxRounds)
+                throw CalcError{u"The loop went round a million times: is its condition ever false?"_s, position};
+            try {
+                last = runAll(body, env, last);
+            } catch (const BlockSignal &signal) {
+                if (signal.isBreak)
+                    break;
+            }
+        }
+        return last;
+    }
+};
+
+// A block as a statement: run in a frame of its own, it gives each name it
+// assigns.
+struct BlockRunExpr : Expr
+{
+    ExprPtr block;
+    QStringList names;
+
+    std::pair<Value, QList<Value>> run(Environment &env) const
+    {
+        env.pushFrame();
+        struct Popper {
+            Environment &env;
+            ~Popper() { env.popFrame(); }
+        } popper{env};
+        Value last;
+        try {
+            last = block->evaluate(env);
+        } catch (const BlockSignal &signal) {
+            throw CalcError{signal.isBreak ? u"break is for inside a loop"_s : u"continue is for inside a loop"_s,
+                            signal.position};
+        }
+        QList<Value> values;
+        for (const QString &name : names) {
+            const std::optional<Value> value = env.localValue(name);
+            if (!value)
+                throw CalcError{u"%1 is never assigned"_s.arg(name), position};
+            values.append(*value);
+        }
+        return {last, values};
+    }
+
+    Value evaluate(Environment &env) const override { return run(env).first; }
+};
+
 struct NumberExpr : Expr
 {
     Number value;
@@ -52,20 +268,63 @@ struct VariableExpr : Expr
 struct FunctionArgument
 {
     QString name; // a function's name, unless there is a body
-    QString parameter;
+    QStringList parameters;
     ExprPtr body;
     int position = 0;
 
-    std::function<Number(Number)> bind(Environment &env) const
+    std::function<Number(Number)> bind(Environment &env, const QString &callee) const
     {
         if (body) {
-            return [this, &env](Number x) { return env.evaluateWith(body, parameter, x).number(body->position); };
+            if (parameters.size() != 1)
+                throw CalcError{u"%1 needs a function of one variable: @(x) …"_s.arg(callee), position};
+            return [this, &env](Number x) {
+                return env.evaluateWith(body, parameters.first(), x).number(body->position);
+            };
         }
         if (!env.isFunction(name))
             throw CalcError{u"%1 is not a function"_s.arg(name), position};
         return [this, &env](Number x) { return env.call(name, {Value(x)}, position).number(position); };
     }
+
+    FunctionInfo::ValueFunction bindValues(Environment &env, const QString &callee) const
+    {
+        if (body) {
+            return [this, &env, callee](const QList<Value> &values) {
+                if (values.size() != parameters.size())
+                    throw CalcError{u"%1 needs a function of %2"_s.arg(callee, Environment::argumentCount(int(values.size()))),
+                                    position};
+                QHash<QString, Value> frame;
+                for (qsizetype i = 0; i < values.size(); ++i)
+                    frame.insert(parameters[i], values[i]);
+                return env.evaluateWith(body, frame);
+            };
+        }
+        if (!env.isFunction(name))
+            throw CalcError{u"%1 is not a function"_s.arg(name), position};
+        return [this, &env](const QList<Value> &values) { return env.call(name, values, position); };
+    }
 };
+
+// What a function such as integral or ode45 gives, with its function
+// argument bound.
+QList<Value> callTaking(const FunctionInfo *builtin, const FunctionArgument &function, const QList<Value> &values,
+                        int count, Environment &env, int position)
+{
+    const qsizetype given = values.size() + 1;
+    if (given < builtin->minArgs || (builtin->maxArgs >= 0 && given > builtin->maxArgs))
+        throw CalcError{u"%1 takes %2"_s.arg(builtin->name, builtin->arityDescription()), position};
+    if (count > builtin->maxOutputs)
+        throw CalcError{u"%1 gives at most %2 values"_s.arg(builtin->name).arg(builtin->maxOutputs), position};
+    try {
+        if (builtin->callWithValues)
+            return builtin->callWithValues(function.bindValues(env, builtin->name), values, count, env);
+        return {builtin->callWithFunction(function.bind(env, builtin->name), values, env)};
+    } catch (CalcError &error) {
+        if (error.position < 0)
+            error.position = position;
+        throw;
+    }
+}
 
 struct CallExpr : Expr
 {
@@ -75,20 +334,10 @@ struct CallExpr : Expr
     Value evaluate(Environment &env) const override
     {
         if (function) {
-            const FunctionInfo *builtin = findBuiltinFunction(name);
             QList<Value> values;
             for (const ExprPtr &argument : arguments)
                 values.append(argument->evaluate(env));
-            const qsizetype count = values.size() + 1;
-            if (count < builtin->minArgs || (builtin->maxArgs >= 0 && count > builtin->maxArgs))
-                throw CalcError{u"%1 takes %2"_s.arg(name, builtin->arityDescription()), position};
-            try {
-                return builtin->callWithFunction(function->bind(env), values, env);
-            } catch (CalcError &error) {
-                if (error.position < 0)
-                    error.position = position;
-                throw;
-            }
+            return callTaking(findBuiltinFunction(name), *function, values, 1, env, position).first();
         }
         QList<Value> values;
         values.reserve(arguments.size());
@@ -118,22 +367,79 @@ struct MatrixExpr : Expr
     QList<QList<ExprPtr>> rows;
     Value evaluate(Environment &env) const override
     {
+        QList<QList<Value>> values;
+        bool text = false;
+        bool cells = false;
+        for (const QList<ExprPtr> &row : rows) {
+            values.append(QList<Value>());
+            for (const ExprPtr &element : row) {
+                values.last().append(element->evaluate(env));
+                text = text || values.last().last().isText();
+                cells = cells || values.last().last().isCell();
+            }
+        }
+        if (cells)
+            return joinCells(values);
+        if (text)
+            return joinText(values);
         // The elements share a unit, [1 m, 20 cm].
         std::optional<Value> first;
-        const Value result = join(env, first);
+        const Value result = join(values, first);
         return first ? withUnit(result, first->dimension()) : result;
     }
 
-    Value join(Environment &env, std::optional<Value> &first) const
+    // ["x = " 2] is "x = 2".
+    Value joinText(const QList<QList<Value>> &values) const
+    {
+        QString text;
+        bool row = false;
+        for (qsizetype r = 0; r < values.size(); ++r) {
+            if (values[r].isEmpty())
+                continue;
+            if (row)
+                throw CalcError{u"Text joins in one row"_s, position};
+            row = true;
+            for (qsizetype c = 0; c < values[r].size(); ++c)
+                text += textOf(values[r][c], rows[r][c]->position);
+        }
+        return Value::text(text);
+    }
+
+    // [c, {4}]: the cells' values in one row, and the others as values.
+    Value joinCells(const QList<QList<Value>> &values) const
+    {
+        QList<Value> items;
+        bool row = false;
+        for (const QList<Value> &line : values) {
+            if (line.isEmpty())
+                continue;
+            if (row)
+                throw CalcError{u"Cells join in one row"_s, position};
+            row = true;
+            for (const Value &value : line) {
+                if (value.isCell())
+                    items.append(value.cells());
+                else
+                    items.append(value);
+            }
+        }
+        return Value::cell(items);
+    }
+
+    Value join(const QList<QList<Value>> &values, std::optional<Value> &first) const
     {
         // Each row's columns, then the rows stacked.
         QList<Value> blocks;
-        for (const QList<ExprPtr> &row : rows) {
+        for (qsizetype r = 0; r < rows.size(); ++r) {
+            const QList<ExprPtr> &row = rows[r];
             QList<Value> parts;
             qsizetype height = -1;
             qsizetype width = 0;
-            for (const ExprPtr &element : row) {
-                Value value = element->evaluate(env);
+            for (qsizetype k = 0; k < row.size(); ++k) {
+                const ExprPtr &element = row[k];
+                Value value = values[r][k];
+                if (value.isDate())
+                    throw CalcError{u"Dates do not go into arrays"_s, element->position};
                 if (value.isEmpty())
                     continue;
                 if (first)
@@ -203,6 +509,28 @@ struct IndexExpr : Expr
     Value evaluate(Environment &env) const override
     {
         const Value value = subject(env);
+        if (value.isText() || value.isCell()) {
+            // The places picked, as the numbers 1, 2, … in the same shape
+            // would be.
+            const qsizetype rows = value.isText() ? 1 : value.rows();
+            const qsizetype cols = value.isText() ? value.text().size() : value.cols();
+            QList<Number> places;
+            for (qsizetype i = 1; i <= rows * cols; ++i)
+                places.append(i);
+            const Value picked = pick(env, Value::matrix(rows, cols, places));
+            if (value.isText()) {
+                QString text;
+                for (qsizetype i = 0; i < picked.size(); ++i)
+                    text += value.text().at(qsizetype(picked.at(i)) - 1);
+                return Value::text(text);
+            }
+            QList<Value> items;
+            for (qsizetype i = 0; i < picked.size(); ++i)
+                items.append(value.cellAt(qsizetype(picked.at(i)) - 1));
+            return Value::cell(items, picked.rows(), picked.cols());
+        }
+        if (value.isDate())
+            throw CalcError{u"A date has no elements to pick"_s, position};
         if (!value.isArray()) {
             if (!canMultiply())
                 throw CalcError{u"%1 is a number, which has no elements to pick"_s.arg(name), position};
@@ -245,11 +573,11 @@ struct IndexExpr : Expr
             }
             for (qsizetype i = 0; i < index.size(); ++i) {
                 const Number at = index.at(i);
-                if (!(at >= 1) || std::floor(at) != at) {
-                    throw CalcError{u"An index is a whole number from 1, not %1"_s.arg(at), arguments[k]->position};
+                if (!(at >= 1) || num::floor(at) != at) {
+                    throw CalcError{u"An index is a whole number from 1, not %1"_s.arg(num::shortText(at)), arguments[k]->position};
                 }
                 if (at > Number(extent)) {
-                    throw CalcError{u"Index %1 is past the end: %2 has %3"_s.arg(at).arg(what).arg(extent),
+                    throw CalcError{u"Index %1 is past the end: %2 has %3"_s.arg(num::shortText(at)).arg(what).arg(extent),
                                     arguments[k]->position};
                 }
                 result.append(qsizetype(at) - 1);
@@ -287,6 +615,39 @@ struct IndexExpr : Expr
     }
 };
 
+// c{2}, c{1, 2}, c{end}: the value in one place of a cell.
+struct CellPickExpr : Expr
+{
+    QString name;
+    QList<ExprPtr> arguments;
+    Value evaluate(Environment &env) const override
+    {
+        const Value cell = env.variable(name, position);
+        if (!cell.isCell())
+            throw CalcError{u"%1 is %2, not a cell: c{k} is for cells"_s.arg(name, cell.kindName()), position};
+        if (arguments.size() > 2)
+            throw CalcError{u"A cell takes one index or two, row and column"_s, position};
+        const auto place = [&](int k, qsizetype extent) {
+            const Value index = env.evaluateWith(arguments[k], u"end"_s, Number(extent));
+            if (index.isArray() || !index.isNumeric())
+                throw CalcError{u"c{…} picks one value: c{2}"_s, arguments[k]->position};
+            const Number at = index.at(0);
+            if (!(at >= 1) || num::floor(at) != at)
+                throw CalcError{u"An index is a whole number from 1, not %1"_s.arg(num::shortText(at)),
+                                arguments[k]->position};
+            if (at > Number(extent))
+                throw CalcError{u"Index %1 is past the end: %2 has %3"_s.arg(num::shortText(at), name).arg(extent),
+                                arguments[k]->position};
+            return qsizetype(at) - 1;
+        };
+        if (arguments.size() == 1)
+            return cell.cellAt(place(0, cell.size()));
+        const qsizetype r = place(0, cell.rows());
+        const qsizetype c = place(1, cell.cols());
+        return cell.cellAt(c * cell.rows() + r);
+    }
+};
+
 // 3 ft in cm, 90 km/h -> m/s: the value shown in the unit after in,
 // which must be the same kind of quantity.
 struct ConvertExpr : Expr
@@ -298,7 +659,7 @@ struct ConvertExpr : Expr
     {
         const Value given = value->evaluate(env);
         const Value target = unit->evaluate(env);
-        if (target.isArray() || !target.hasUnit() || !(target.at(0) != 0) || !std::isfinite(target.at(0)))
+        if (target.isArray() || !target.hasUnit() || !(target.at(0) != 0) || !num::isfinite(target.at(0)))
             throw CalcError{u"After in comes a unit: 3 ft in cm"_s, unit->position};
         if (given.dimension() != target.dimension()) {
             throw CalcError{u"%1 cannot be shown in %2: the units differ, %3 and %4"_s.arg(
@@ -306,7 +667,30 @@ struct ConvertExpr : Expr
                                 unitName(given), unitName(target)),
                             unit->position};
         }
+        // °C and °F count from elsewhere.
+        if (const Unit *scale = findUnit(text); scale && scale->offset != 0 && !env.hasVariable(text))
+            return given.shownIn(text, scale->factor, scale->offset);
         return given.shownIn(text, target.at(0));
+    }
+};
+
+// 20 °C: the temperature that many degrees past where the scale starts,
+// 293.15 K, shown in °C. A variable of that name is multiplied instead.
+struct ScaleQuantityExpr : Expr
+{
+    ExprPtr amount;
+    QString name;
+    ExprPtr product; // amount times the variable
+    Value evaluate(Environment &env) const override
+    {
+        if (env.hasVariable(name))
+            return product->evaluate(env);
+        const Unit *scale = findUnit(name);
+        const Value given = amount->evaluate(env);
+        if (given.hasUnit())
+            throw CalcError{u"Before %1 comes a plain number"_s.arg(name), position};
+        const Value kelvin = elementwise(given, [scale](const Number &x) { return x * scale->factor + scale->offset; });
+        return kelvin.withDimension(scale->dimension).shownIn(name, scale->factor, scale->offset);
     }
 };
 
@@ -320,6 +704,9 @@ struct IndexAssignExpr : Expr
     QString name;
     QList<ExprPtr> arguments; // null for a lone :
     ExprPtr value;
+    // In a block: from its frame or the entries before, never the entry
+    // itself.
+    bool local = false;
 
     // The places an index picks, from 0; `needed` grows to cover the
     // largest.
@@ -341,8 +728,8 @@ struct IndexAssignExpr : Expr
         } else {
             for (qsizetype i = 0; i < index.size(); ++i) {
                 const Number at = index.at(i);
-                if (!(at >= 1) || std::floor(at) != at)
-                    throw CalcError{u"An index is a whole number from 1, not %1"_s.arg(at), arguments[k]->position};
+                if (!(at >= 1) || num::floor(at) != at)
+                    throw CalcError{u"An index is a whole number from 1, not %1"_s.arg(num::shortText(at)), arguments[k]->position};
                 if (at > Number(MaxVectorSize))
                     throw CalcError{u"The array would be too large"_s, arguments[k]->position};
                 result.append(qsizetype(at) - 1);
@@ -358,9 +745,16 @@ struct IndexAssignExpr : Expr
         if (arguments.isEmpty() || arguments.size() > 2)
             throw CalcError{u"An array takes one index or two, row and column"_s, position};
         Value base = Value::matrix(0, 0, {});
-        if (env.hasVariable(name) && !Environment::isConstant(name))
+        if (local) {
+            if (const std::optional<Value> before = env.localValue(name))
+                base = *before;
+        } else if (env.hasVariable(name) && !Environment::isConstant(name)) {
             base = env.variable(name, position);
+        }
         const Value given = value->evaluate(env);
+        if (!base.isNumeric() || !given.isNumeric())
+            throw CalcError{u"v(k) = … takes numbers, not %1"_s.arg((base.isNumeric() ? given : base).kindName()),
+                            position};
         // An empty array takes any unit; otherwise they agree.
         if (!base.isEmpty() && !given.isEmpty())
             needSameUnit(base, given, value->position);
@@ -503,6 +897,13 @@ struct OutputsExpr : Expr
         QList<Value> values;
         for (const ExprPtr &argument : call->arguments)
             values.append(argument->evaluate(env));
+        if (call->function) {
+            const QList<Value> outputs = callTaking(findBuiltinFunction(call->name), *call->function, values, count,
+                                                    env, call->position);
+            if (outputs.size() < count)
+                throw CalcError{u"%1 gives one value, not %2"_s.arg(call->name).arg(count), call->position};
+            return outputs;
+        }
         return env.callMultiple(call->name, values, count, call->position);
     }
     Value evaluate(Environment &env) const override { return all(env).first(); }
@@ -566,19 +967,19 @@ struct RangeExpr : Expr
 
     Value numbers(Number first, Number by, Number last) const
     {
-        if (!std::isfinite(first) || !std::isfinite(by) || !std::isfinite(last))
+        if (!num::isfinite(first) || !num::isfinite(by) || !num::isfinite(last))
             throw CalcError{u"A range needs finite numbers"_s, position};
         if (by == 0 || (by > 0 && first > last) || (by < 0 && first < last))
             return Value::vector({});
         // Rounding must not lose the last element of 0:0.1:1.
-        const Number steps = std::floor((last - first) / by + 1e-10);
+        const Number steps = num::floor((last - first) / by + 1e-10);
         if (steps + 1 > Number(MaxVectorSize))
             throw CalcError{u"The range has more than %1 elements"_s.arg(MaxVectorSize), position};
         QList<Number> result;
         result.reserve(qsizetype(steps) + 1);
         for (qsizetype k = 0; k <= qsizetype(steps); ++k)
             result.append(first + Number(k) * by);
-        if (std::fabs(result.last() - last) < std::fabs(by) * 1e-10)
+        if (num::fabs(result.last() - last) < num::fabs(by) * 1e-10)
             result.last() = last;
         return Value::vector(std::move(result));
     }
@@ -593,6 +994,17 @@ struct UnaryExpr : Expr
     Value evaluate(Environment &env) const override
     {
         const Value given = operand->evaluate(env);
+        if (op == UnaryOp::Transpose && given.isCell()) {
+            QList<Value> items;
+            for (qsizetype r = 0; r < given.rows(); ++r)
+                for (qsizetype c = 0; c < given.cols(); ++c)
+                    items.append(given.cellAt(c * given.rows() + r));
+            return Value::cell(items, given.cols(), given.rows());
+        }
+        if (op == UnaryOp::BitNot && given.isText())
+            return Value(given.text().isEmpty() ? 1 : 0);
+        if (!given.isNumeric())
+            throw CalcError{u"%1 needs a number, not %2"_s.arg(symbol(), given.kindName()), position};
         if (given.hasUnit()) {
             if (op == UnaryOp::Factorial || op == UnaryOp::BitNot)
                 throw CalcError{u"%1 needs a plain number, not %2"_s.arg(op == UnaryOp::Factorial ? u"!"_s : u"not"_s,
@@ -601,6 +1013,23 @@ struct UnaryExpr : Expr
             return withUnit(compute(plain(given)), given.dimension());
         }
         return compute(given);
+    }
+
+    QString symbol() const
+    {
+        switch (op) {
+        case UnaryOp::Negate:
+            return u"-"_s;
+        case UnaryOp::Plus:
+            return u"+"_s;
+        case UnaryOp::BitNot:
+            return u"not"_s;
+        case UnaryOp::Factorial:
+            return u"!"_s;
+        case UnaryOp::Transpose:
+            break;
+        }
+        return u"'"_s;
     }
 
     Value compute(const Value &value) const
@@ -617,17 +1046,20 @@ struct UnaryExpr : Expr
                 return -x;
             case UnaryOp::Plus:
                 return x;
-            case UnaryOp::BitNot:
-                return Number(~Environment::toInteger(x, position));
+            case UnaryOp::BitNot: {
+                // ~5 is -6, as in C; ~ of a word past 2^63 stays unsigned.
+                const Environment::Word w = Environment::toWord(x, position);
+                return Environment::fromWord(~w.bits, w.negative || !(w.bits >> 63));
+            }
             case UnaryOp::Transpose:
                 return x;
             case UnaryOp::Factorial:
-                if (x < 0 && std::floor(x) == x) {
+                if (x < 0 && num::floor(x) == x) {
                     if (strict)
                         throw CalcError{u"Factorial of a negative integer"_s, position};
-                    return std::nan("");
+                    return num::nan();
                 }
-                return std::tgamma(x + 1);
+                return num::tgamma(x + 1);
             }
             return x;
         });
@@ -652,9 +1084,83 @@ struct BinaryExpr : Expr
     {
         const Value a = left->evaluate(env);
         const Value b = right->evaluate(env);
+        if (!a.isNumeric() || !b.isNumeric())
+            return other(a, b);
         if (!a.hasUnit() && !b.hasUnit())
             return compute(a, b);
         return withUnit(compute(plain(a), plain(b)), dimensionOf(a, b));
+    }
+
+    QString symbol() const
+    {
+        static const char *symbols[] = {"+", "-", "*", "/", "\\", "^", "mod", "div", "and", "or", "xor",
+                                        "<<", ">>", "==", "!=", "<", ">", "<=", ">="};
+        return QLatin1StringView(symbols[int(op)]);
+    }
+
+    static bool isComparison(BinaryOp op) { return op >= BinaryOp::Equal; }
+
+    bool compared(int order) const
+    {
+        switch (op) {
+        case BinaryOp::Equal:
+            return order == 0;
+        case BinaryOp::NotEqual:
+            return order != 0;
+        case BinaryOp::Less:
+            return order < 0;
+        case BinaryOp::Greater:
+            return order > 0;
+        case BinaryOp::LessEqual:
+            return order <= 0;
+        default:
+            return order >= 0;
+        }
+    }
+
+    // Text and dates: "a" + 1 is "a1", text compares by its letters, a
+    // date less a date is a time, and a date and a time or a number of
+    // days make another date.
+    Value other(const Value &a, const Value &b) const
+    {
+        const auto fail = [&]() -> Value {
+            throw CalcError{u"%1 %2 %3 makes no sense"_s.arg(a.kindName(), symbol(), b.kindName()), position};
+        };
+        if (a.isCell() || b.isCell())
+            return fail();
+        if (a.isText() || b.isText()) {
+            if (op == BinaryOp::Add)
+                return Value::text(textOf(a, left->position) + textOf(b, right->position));
+            if (isComparison(op) && a.isText() && b.isText())
+                return Value(compared(a.text().compare(b.text())) ? 1 : 0);
+            return fail();
+        }
+        // Seconds of a time, a number of days, or nothing.
+        const auto span = [](const Value &v) -> std::optional<Number> {
+            if (v.isArray() || !v.isNumeric())
+                return std::nullopt;
+            if (!v.hasUnit())
+                return v.at(0) * 86400;
+            if (v.dimension() == timeDimension())
+                return v.at(0);
+            return std::nullopt;
+        };
+        if (a.isDate() && b.isDate()) {
+            if (op == BinaryOp::Subtract)
+                return Value(a.seconds() - b.seconds()).withDimension(timeDimension()).shownIn(u"d"_s, 86400);
+            if (isComparison(op))
+                return Value(compared(a.seconds() < b.seconds() ? -1 : a.seconds() > b.seconds() ? 1 : 0) ? 1 : 0);
+            return fail();
+        }
+        if (a.isDate() && (op == BinaryOp::Add || op == BinaryOp::Subtract)) {
+            if (const std::optional<Number> seconds = span(b))
+                return Value::date(op == BinaryOp::Add ? a.seconds() + *seconds : a.seconds() - *seconds);
+        }
+        if (b.isDate() && op == BinaryOp::Add) {
+            if (const std::optional<Number> seconds = span(a))
+                return Value::date(b.seconds() + *seconds);
+        }
+        return fail();
     }
 
     // What the units of a and b make: m times m is m², m plus m is m, and
@@ -689,7 +1195,7 @@ struct BinaryExpr : Expr
                 throw CalcError{u"%1 to the powers of an array has no one unit"_s.arg(unitName(a)), position};
             const std::optional<Dimension> d = a.dimension().power(b.at(0));
             if (!d)
-                throw CalcError{u"%1 to the power %2 has no unit"_s.arg(unitName(a)).arg(b.at(0)), position};
+                throw CalcError{u"%1 to the power %2 has no unit"_s.arg(unitName(a)).arg(num::shortText(b.at(0))), position};
             return *d;
         }
         default:
@@ -764,32 +1270,36 @@ struct BinaryExpr : Expr
         case BinaryOp::Power:
             if (a == 0 && b < 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
-            return std::pow(a, b);
+            return num::pow(a, b);
         case BinaryOp::Modulo:
             if (b == 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
-            return std::fmod(a, b);
+            return num::fmod(a, b);
         case BinaryOp::IntDivide:
             if (b == 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
-            return std::trunc(a / b);
+            return num::trunc(a / b);
         case BinaryOp::And:
-            return Number(Environment::toInteger(a, position) & Environment::toInteger(b, position));
         case BinaryOp::Or:
-            return Number(Environment::toInteger(a, position) | Environment::toInteger(b, position));
-        case BinaryOp::Xor:
-            return Number(Environment::toInteger(a, position) ^ Environment::toInteger(b, position));
-        case BinaryOp::ShiftLeft: {
-            const qint64 n = Environment::toInteger(b, position);
-            if (n < 0 || n > 62)
-                throw CalcError{u"Shift count out of range"_s, position};
-            return Number(Environment::toInteger(a, position) << n);
+        case BinaryOp::Xor: {
+            // On 64-bit words, signed when either side is negative.
+            const Environment::Word x = Environment::toWord(a, position);
+            const Environment::Word y = Environment::toWord(b, position);
+            const quint64 bits = op == BinaryOp::And  ? x.bits & y.bits
+                                 : op == BinaryOp::Or ? x.bits | y.bits
+                                                      : x.bits ^ y.bits;
+            return Environment::fromWord(bits, x.negative || y.negative);
         }
+        case BinaryOp::ShiftLeft:
         case BinaryOp::ShiftRight: {
             const qint64 n = Environment::toInteger(b, position);
-            if (n < 0 || n > 62)
+            if (n < 0 || n > 63)
                 throw CalcError{u"Shift count out of range"_s, position};
-            return Number(Environment::toInteger(a, position) >> n);
+            const Environment::Word x = Environment::toWord(a, position);
+            if (op == BinaryOp::ShiftLeft)
+                return Environment::fromWord(x.bits << n, x.negative);
+            // Negative numbers shift in ones, as C++ does.
+            return x.negative ? Number(qint64(x.bits) >> n) : Number(x.bits >> n);
         }
         case BinaryOp::Equal:
             return a == b ? 1 : 0;
@@ -830,7 +1340,22 @@ public:
     Statement statement()
     {
         Statement result;
-        if (looksLikeOutputs()) {
+        if (looksLikeBlock()) {
+            // for k = 1:3, s = s + k; end
+            auto run = std::make_shared<BlockRunExpr>();
+            run->position = peek().position;
+            run->block = block();
+            run->names = m_assigned;
+            for (qsizetype i = 0; i < m_assigned.size(); ++i)
+                result.targets.append({m_assigned[i], m_assignedAt[i]});
+            result.block = true;
+            result.value = run;
+            result.expr = run;
+            if (!run->names.isEmpty()) {
+                result.outputNames = run->names;
+                result.outputs = [run](Environment &env) { return run->run(env).second; };
+            }
+        } else if (looksLikeOutputs()) {
             // [a, ~, c] = f(x)
             take(); // [
             while (peek().type != Token::RightBracket) {
@@ -940,6 +1465,147 @@ public:
     }
 
 private:
+    // for, while or if at the start, and end at the end.
+    bool looksLikeBlock() const
+    {
+        const Token &first = peek();
+        if (first.type != Token::Identifier
+            || (first.text != u"for"_s && first.text != u"while"_s && first.text != u"if"_s))
+            return false;
+        const Token &last = m_tokens[std::max(qsizetype(0), m_tokens.size() - 2)];
+        return m_tokens.size() > 2 && last.type == Token::Identifier && last.text == u"end"_s;
+    }
+
+    bool isWord(const QString &word, int ahead = 0) const
+    {
+        return peek(ahead).type == Token::Identifier && peek(ahead).text == word;
+    }
+
+    void assigned(const Token &token)
+    {
+        if (isBlockWord(token.text))
+            throw CalcError{u"%1 is a word of blocks, not a name"_s.arg(token.text), token.position};
+        if (isResultName(token.text))
+            throw CalcError{u"%1 cannot be assigned"_s.arg(token.text), token.position};
+        if (!m_assigned.contains(token.text)) {
+            m_assigned.append(token.text);
+            m_assignedAt.append(token.position);
+        }
+    }
+
+    // At for, while or if: the block, to its end.
+    ExprPtr block()
+    {
+        const Token &word = take();
+        if (word.text == u"for"_s) {
+            auto node = std::make_shared<ForExpr>();
+            node->position = word.position;
+            const Token &name = take();
+            if (name.type != Token::Identifier)
+                throw CalcError{u"for needs a name: for k = 1:10"_s, name.position};
+            assigned(name);
+            node->name = name.text;
+            expect(Token::Assign, u"="_s);
+            node->range = expression();
+            node->body = blockStatements();
+            expectWord(u"end"_s);
+            return node;
+        }
+        if (word.text == u"while"_s) {
+            auto node = std::make_shared<WhileExpr>();
+            node->position = word.position;
+            node->condition = expression();
+            node->body = blockStatements();
+            expectWord(u"end"_s);
+            return node;
+        }
+        auto node = std::make_shared<IfExpr>();
+        node->position = word.position;
+        ExprPtr condition = expression();
+        node->branches.append({condition, blockStatements()});
+        while (isWord(u"elseif"_s)) {
+            take();
+            condition = expression();
+            node->branches.append({condition, blockStatements()});
+        }
+        if (isWord(u"else"_s)) {
+            take();
+            node->otherwise = blockStatements();
+        }
+        expectWord(u"end"_s);
+        return node;
+    }
+
+    void expectWord(const QString &word)
+    {
+        if (!isWord(word))
+            throw CalcError{peek().type == Token::End ? u"The block needs its %1"_s.arg(word)
+                                                      : u"Expected %1"_s.arg(word),
+                            peek().position};
+        take();
+    }
+
+    // The statements of a block up to its end, else or elseif, apart by
+    // commas or semicolons.
+    QList<ExprPtr> blockStatements()
+    {
+        QList<ExprPtr> statements;
+        while (true) {
+            while (peek().type == Token::Comma || peek().type == Token::Semicolon)
+                take();
+            if (isWord(u"end"_s) || isWord(u"else"_s) || isWord(u"elseif"_s))
+                return statements;
+            if (peek().type == Token::End)
+                throw CalcError{u"The block needs its end"_s, peek().position};
+            statements.append(blockStatement());
+            if (peek().type != Token::Comma && peek().type != Token::Semicolon && !isWord(u"end"_s)
+                && !isWord(u"else"_s) && !isWord(u"elseif"_s))
+                throw CalcError{u"Unexpected %1"_s.arg(describe(peek())), peek().position};
+        }
+    }
+
+    ExprPtr blockStatement()
+    {
+        if (isWord(u"for"_s) || isWord(u"while"_s) || isWord(u"if"_s))
+            return block();
+        if (isWord(u"break"_s) || isWord(u"continue"_s)) {
+            auto node = std::make_shared<SignalExpr>();
+            node->position = peek().position;
+            node->isBreak = take().text == u"break"_s;
+            return node;
+        }
+        if (looksLikeIndexAssignment()) {
+            // v(k) = k^2
+            const Token &name = peek();
+            assigned(name);
+            auto node = std::make_shared<IndexAssignExpr>();
+            node->position = name.position;
+            node->local = true;
+            node->name = take().text;
+            auto picked = std::make_shared<IndexExpr>();
+            index(picked);
+            node->arguments = picked->arguments;
+            expect(Token::Assign, u"="_s);
+            node->value = expression();
+            auto assign = std::make_shared<LocalAssignExpr>();
+            assign->position = node->position;
+            assign->name = node->name;
+            assign->value = node;
+            return assign;
+        }
+        if (peek().type == Token::Identifier && peek(1).type == Token::Assign) {
+            const Token &name = take();
+            assigned(name);
+            take(); // =
+            auto assign = std::make_shared<LocalAssignExpr>();
+            assign->position = name.position;
+            assign->name = name.text;
+            assign->value = expression();
+            return assign;
+        }
+        return expression();
+    }
+
     const Token &peek(int ahead = 0) const
     {
         return m_tokens[qMin(m_index + ahead, m_tokens.size() - 1)];
@@ -1144,8 +1810,9 @@ private:
                 op = BinaryOp::Modulo;
             else if (isOperator(u"div"_s))
                 op = BinaryOp::IntDivide;
-            else if (peek().type == Token::Identifier || peek().type == Token::LeftParen
-                     || peek().type == Token::LeftBracket) {
+            else if ((peek().type == Token::Identifier && !isBlockWord(peek().text))
+                     || peek().type == Token::LeftParen || peek().type == Token::LeftBracket
+                     || peek().type == Token::String || peek().type == Token::LeftBrace) {
                 // [a b]: the next element; but [1 m, 20 cm] has two.
                 if (inRow() && spaceBefore() && !unitAfterNumber())
                     return left;
@@ -1180,12 +1847,53 @@ private:
         else if (isOperator(u"~"_s) || isOperator(u"not"_s))
             op = UnaryOp::BitNot;
         else
-            return power();
+            return quantity();
         auto node = std::make_shared<UnaryExpr>();
+        // -40 °C is 40 degrees below where the scale starts, not 233.15 K
+        // below 0: the sign goes with the number.
+        if (op == UnaryOp::Negate && peek(1).type == Token::Number)
+            return quantity(take().position);
         node->position = take().position;
         node->op = op;
         node->operand = unary();
         return node;
+    }
+
+    // 2 m, 3 km^2: a number and the unit after it are one quantity, so
+    // 6 m / 2 m is 3 and 100 km / 2 h is 50 km/h.
+    ExprPtr quantity(int negateAt = -1)
+    {
+        auto negated = [negateAt](const ExprPtr &operand) -> ExprPtr {
+            if (negateAt < 0)
+                return operand;
+            auto node = std::make_shared<UnaryExpr>();
+            node->position = negateAt;
+            node->op = UnaryOp::Negate;
+            node->operand = operand;
+            return node;
+        };
+        ExprPtr left = power();
+        if (!unitAfterNumber())
+            return negated(left);
+        if (const Unit *unit = findUnit(peek().text); unit->offset != 0 && !(peek(1).type == Token::Operator && peek(1).text == u"^"_s)) {
+            auto node = std::make_shared<ScaleQuantityExpr>();
+            node->position = peek().position;
+            node->amount = negated(left);
+            node->name = peek().text;
+            auto product = std::make_shared<BinaryExpr>();
+            product->position = node->position;
+            product->op = BinaryOp::Multiply;
+            product->left = node->amount;
+            product->right = power();
+            node->product = product;
+            return node;
+        }
+        auto node = std::make_shared<BinaryExpr>();
+        node->position = peek().position;
+        node->op = BinaryOp::Multiply;
+        node->left = left;
+        node->right = power();
+        return negated(node);
     }
 
     ExprPtr power()
@@ -1254,10 +1962,17 @@ private:
         if (handle && peek(1).type == Token::LeftParen) {
             take(); // @
             take(); // (
-            if (peek().type != Token::Identifier || peek(1).type != Token::RightParen)
-                throw CalcError{u"%1 needs a function of one variable: @(x) …"_s.arg(callee), peek().position};
-            argument->parameter = take().text;
-            take(); // )
+            while (true) {
+                if (peek().type != Token::Identifier)
+                    throw CalcError{u"%1 needs a function: @(x) … or @(t, y) …"_s.arg(callee), peek().position};
+                if (argument->parameters.contains(peek().text))
+                    throw CalcError{u"Parameter %1 given twice"_s.arg(peek().text), peek().position};
+                argument->parameters.append(take().text);
+                if (peek().type != Token::Comma)
+                    break;
+                take();
+            }
+            expect(Token::RightParen, u")"_s);
             argument->body = expression();
             return argument;
         }
@@ -1301,8 +2016,23 @@ private:
             node->value = take().value;
             return node;
         }
+        case Token::String: {
+            auto node = std::make_shared<TextExpr>();
+            node->position = token.position;
+            node->text = take().text;
+            return node;
+        }
+        case Token::LeftBrace:
+            return cell();
         case Token::Identifier: {
             take();
+            if (peek().type == Token::LeftBrace && !spaceBefore()) {
+                // c{2}: the value in a cell's place.
+                auto node = std::make_shared<CellPickExpr>();
+                node->position = token.position;
+                node->name = token.text;
+                return cellIndex(node);
+            }
             const bool call = peek().type == Token::LeftParen && (!m_isFunction || m_isFunction(token.text));
             if (!call && peek().type == Token::LeftParen && !spaceBefore()) {
                 auto node = std::make_shared<IndexExpr>();
@@ -1322,7 +2052,7 @@ private:
             take(); // (
             m_rows.append(false);
             const FunctionInfo *builtin = findBuiltinFunction(token.text);
-            if (builtin && builtin->callWithFunction && (!m_isFunction || m_isFunction(token.text))) {
+            if (builtin && builtin->takesFunction() && (!m_isFunction || m_isFunction(token.text))) {
                 node->function = functionArgument(token.text);
                 if (peek().type == Token::Comma)
                     take();
@@ -1369,6 +2099,53 @@ private:
         default:
             throw CalcError{u"Unexpected %1"_s.arg(describe(token)), token.position};
         }
+    }
+
+    // {1, "a"; 2, "b"}, as a matrix is written.
+    ExprPtr cell()
+    {
+        auto node = std::make_shared<CellExpr>();
+        node->position = take().position;
+        m_rows.append(true);
+        node->rows.append(QList<ExprPtr>());
+        while (peek().type != Token::RightBrace) {
+            if (peek().type == Token::Semicolon) {
+                take();
+                node->rows.append(QList<ExprPtr>());
+                continue;
+            }
+            if (peek().type == Token::End)
+                throw CalcError{u"Expected }"_s, peek().position};
+            node->rows.last().append(expression());
+            if (peek().type == Token::Comma) {
+                take();
+            } else if (peek().type != Token::RightBrace && peek().type != Token::Semicolon && !spaceBefore()) {
+                if (peek().type == Token::End)
+                    throw CalcError{u"Expected }"_s, peek().position};
+                throw CalcError{u"Unexpected %1"_s.arg(describe(peek())), peek().position};
+            }
+        }
+        take();
+        m_rows.removeLast();
+        return node;
+    }
+
+    // {k} or {r, c} after a name.
+    ExprPtr cellIndex(std::shared_ptr<CellPickExpr> node)
+    {
+        take(); // {
+        m_rows.append(false);
+        while (true) {
+            node->arguments.append(expression());
+            if (peek().type != Token::Comma)
+                break;
+            take();
+        }
+        if (peek().type != Token::RightBrace)
+            throw CalcError{u"Expected }"_s, peek().position};
+        take();
+        m_rows.removeLast();
+        return node;
     }
 
     // [1, 2 3; 4 5 6]: elements after commas or spaces, rows after
@@ -1426,6 +2203,9 @@ private:
     int m_index = 0;
     // For each bracket or parenthesis open: true for a bracket.
     QList<bool> m_rows;
+    // The names a block assigns, in order, and where.
+    QStringList m_assigned;
+    QList<int> m_assignedAt;
 };
 
 } // namespace
