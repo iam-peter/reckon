@@ -228,6 +228,30 @@ legend("sin", "cos", "x / 4"); grid("on")
   `axis([xmin, xmax, ymin, ymax])`, `xlim([a, b])` and `ylim([a, b])`
   set limits, with `Infinity` for an open end; `axis("tight")`,
   `axis("equal")` and `axis("auto")` work as in MATLAB.
+- `scatter(x, y, sz, c, "filled")` draws markers alone: `sz` is their
+  area in square points, one for all or one each (`[]` for the
+  default), and `c` a color or a value per point, colored by the
+  colormap across their range. A marker or color spec follows.
+- `bar(y)`, `bar(x, y, width)` and `barh` draw bars; an array of arrays
+  for `y` is a group per row, side by side or, with `"stacked"`, on top
+  of each other. `"BarWidth"`, `"BaseValue"`, `"FaceColor"`,
+  `"EdgeColor"` (or `"none"`) and `"FaceAlpha"` change their look.
+- `histogram(data, nbins)` or `histogram(data, edges)` counts into
+  bins, picked as MATLAB does unless given; `"BinWidth"`,
+  `"BinLimits"` and `"Normalization"` (`"count"`, `"probability"`,
+  `"pdf"`, `"cdf"`, `"countdensity"`, `"cumcount"`) work as in MATLAB.
+  It returns `{Values, BinEdges, NumBins}`.
+- `stem` draws a stem from the base line to each value, `stairs` steps
+  from value to value, and `area` fills down to the base, stacking the
+  series of an array of arrays.
+- `polarplot(theta, rho)` draws on polar axes, angles in radians;
+  `rlim([0, r])` sets their radius.
+- `subplot(m, n, p)` divides the figure into an m by n grid and makes
+  cell `p` the current axes, an array of cells spanning them; each axes
+  has its own title, labels, legend and `hold`. `sgtitle` titles the
+  whole figure, and `colormap("hot")` picks the colormap: `viridis`,
+  `gray`, `hot`, `cool`, `jet`, `spring`, `summer`, `autumn` or
+  `winter`.
 - `linspace(a, b, n)` and `logspace(a, b, n)` make the arrays to plot,
   100 and 50 values unless `n` is given.
 
@@ -278,15 +302,16 @@ with the release's version, and fills the stable channel.
   of results, the list `Models`, `Calculator` (the facade QML talks to:
   history, sessions, settings), `ScriptEngine` (QJSEngine with the `calc`
   object and MATLAB's plotting functions), the `Figure` those draw into,
-  and `ScriptLibrary` (the script files). QML module `Reckon.Core`.
+  with its `Axes` and `Colormap`s, and `ScriptLibrary` (the script
+  files). QML module `Reckon.Core`.
 - `src/ui` — `GraphView`, the item that samples and paints the curves
-  and a figure's series; `PlotStyle`, the line styles and markers it
+  and the series of a figure's axes; `PlotStyle`, the line styles and markers it
   shares with the legend's `SeriesSwatch`; `ExpressionHighlighter` for
   the expression line; `Clipboard`, `Fonts`.
 - `src/qml` — the window (`Main`) with its tabs: the calculator's
   `Display`, `Editor` with its completer and `Keypad`, the `GraphPane`
-  and the `ScriptPane`; and the `SidePanel` they share, with its
-  `NameList`s. QML module `Reckon`.
+  and the `ScriptPane` with an `AxesView` per subplot; and the
+  `SidePanel` they share, with its `NameList`s. QML module `Reckon`.
 - `tests` — the expression engine, the formatter and the calculator as
   QtTest suites, and `tst_ui`, which drives the whole window offscreen
   and fails on any QML warning.
@@ -298,9 +323,7 @@ with the release's version, and fills the stable channel.
 
 - Arbitrary precision and complex numbers, as SpeedCrunch has them.
 - Unit conversions (`3 feet in meters`).
-- More of MATLAB's plots: `scatter`, `bar`, `stem`, `stairs`, `area`,
-  `histogram`, `polarplot` and `subplot`, then `contour` and heatmaps,
-  and 3D surfaces.
+- More of MATLAB's plots: `contour` and heatmaps, then 3D surfaces.
 - Vectors in the expression language, `0:0.1:10` and `.*`, as MATLAB
   has them.
 - A table of values next to the graph.

@@ -34,6 +34,22 @@ const QString Plotting = uR"js((function (g, f) {
     g.title = t => check(f.setText("title", text(t)))
     g.xlabel = t => check(f.setText("xlabel", text(t)))
     g.ylabel = t => check(f.setText("ylabel", text(t)))
+    g.scatter = (...a) => check(f.scatter(data(a)))
+    g.bar = (...a) => check(f.bar(data(a), false))
+    g.barh = (...a) => check(f.bar(data(a), true))
+    g.histogram = (...a) => {
+        const r = f.histogram(data(a))
+        check(r.error)
+        return {Values: r.values, BinEdges: r.edges, NumBins: r.values.length}
+    }
+    g.stem = (...a) => check(f.stem(data(a)))
+    g.stairs = (...a) => check(f.plot(data(a), "stairs"))
+    g.area = (...a) => check(f.area(data(a)))
+    g.polarplot = (...a) => check(f.plot(data(a), "polar"))
+    g.subplot = (...a) => check(f.subplot(data(a)))
+    g.sgtitle = t => check(f.setText("sgtitle", text(t)))
+    g.rlim = v => check(f.setLimits(2, data([v])[0]))
+    g.colormap = name => check(f.setColormap(String(name)))
     g.legend = (...a) => check(f.setLegend([].concat(...a)))
     g.grid = (...a) => check(f.setGrid(a))
     g.hold = (...a) => check(f.setHold(a))

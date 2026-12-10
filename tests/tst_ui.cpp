@@ -177,8 +177,21 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(scriptPane, "run"));
         QCOMPARE(library->names(), QStringList{u"Example"_s});
         QTRY_VERIFY(calc->script()->output().contains(u"cube(3) = 27"_s));
-        auto *scriptGraph = scriptPane->property("graph").value<QQuickItem *>();
-        QVERIFY(scriptGraph);
+        // Each run makes the figure's axes, and their graphs, anew.
+        QQuickItem *scriptGraph = nullptr;
+        const auto fetchGraph = [&] {
+            scriptGraph = scriptPane->property("graph").value<QQuickItem *>();
+            return scriptGraph != nullptr;
+        };
+        QTRY_VERIFY(fetchGraph());
+        // The first of an item of the axes' views, which the window does not own.
+        const auto axesItem = [scriptPane](const QString &name) -> QQuickItem * {
+            for (QQuickItem *item : itemsUnder(scriptPane)) {
+                if (item->objectName() == name)
+                    return item;
+            }
+            return nullptr;
+        };
         // Two curves of expressions and a series of data, MATLAB style.
         QTRY_COMPARE(scriptGraph->property("errors").toStringList(), (QStringList{QString(), QString(), QString()}));
         QCOMPARE(scriptGraph->property("curves").toList().size(), 0);
@@ -277,7 +290,7 @@ private slots:
         // decades, limits and axis equal hold, and the labels show.
         QVERIFY(calc->script()->run(u"semilogy([1, 2, 3], [1, 100, 10000], 'r-o'); grid('off'); "
                                     "title('Growth'); xlabel('step'); ylabel('size')"_s));
-        QTRY_VERIFY(scriptGraph->property("yLog").toBool());
+        QTRY_VERIFY(fetchGraph() && scriptGraph->property("yLog").toBool());
         QVERIFY(!scriptGraph->property("xLog").toBool());
         QCOMPARE(scriptGraph->property("yMin").toDouble(), 1.0);
         QCOMPARE(scriptGraph->property("yMax").toDouble(), 10000.0);
@@ -285,31 +298,32 @@ private slots:
         QVERIFY(scriptGraph->property("xMax").toDouble() >= 3);
         QVERIFY(scriptGraph->property("yStep").toDouble() >= 1);
         QVERIFY(!scriptGraph->property("showGrid").toBool());
-        auto *figureTitle = window->findChild<QQuickItem *>(u"figureTitle"_s);
+        auto *figureTitle = axesItem(u"figureTitle"_s);
         QVERIFY(figureTitle);
         QTRY_VERIFY(figureTitle->isVisible());
         QCOMPARE(figureTitle->property("text").toString(), u"Growth"_s);
-        auto *xLabel = window->findChild<QQuickItem *>(u"figureXLabel"_s);
+        auto *xLabel = axesItem(u"figureXLabel"_s);
         QVERIFY(xLabel && xLabel->isVisible());
         QVERIFY(xLabel->mapToScene({}).y() > scriptGraph->mapToScene({}).y());
-        auto *yLabel = window->findChild<QQuickItem *>(u"figureYLabel"_s);
+        auto *yLabel = axesItem(u"figureYLabel"_s);
         QVERIFY(yLabel && yLabel->isVisible());
         QQuickItem *yLabelBox = yLabel->parentItem();
         QTRY_VERIFY(yLabelBox->width() > 0
                     && yLabelBox->mapToScene({yLabelBox->width(), 0}).x() <= scriptGraph->mapToScene({}).x());
         // Without a legend() call, no legend; calc.plot's curves show theirs.
-        auto *legend = window->findChild<QQuickItem *>(u"figureLegend"_s);
+        auto *legend = axesItem(u"figureLegend"_s);
         QVERIFY(legend);
         QTRY_COMPARE(legend->height(), 0.0);
         QVERIFY(calc->script()->run(u"plot([0, 10], [0, 1]); axis([2, 4, 0, 0.5])"_s));
-        QTRY_VERIFY(!scriptGraph->property("yLog").toBool());
+        QTRY_VERIFY(fetchGraph() && !scriptGraph->property("yLog").toBool());
         QTRY_COMPARE(scriptGraph->property("xMin").toDouble(), 2.0);
         QCOMPARE(scriptGraph->property("xMax").toDouble(), 4.0);
         QCOMPARE(scriptGraph->property("yMax").toDouble(), 0.5);
-        QTRY_VERIFY(!figureTitle->isVisible());
+        QTRY_VERIFY(axesItem(u"figureTitle"_s) && !axesItem(u"figureTitle"_s)->isVisible());
         QVERIFY(calc->script()->run(u"plot([0, 4], [0, 1]); axis('equal')"_s));
+        QTRY_VERIFY(fetchGraph());
         // A unit as long across as up.
-        const auto unitRatio = [scriptGraph] {
+        const auto unitRatio = [&scriptGraph] {
             const qreal across = (scriptGraph->property("xMax").toDouble() - scriptGraph->property("xMin").toDouble())
                                  / scriptGraph->width();
             const qreal up = (scriptGraph->property("yMax").toDouble() - scriptGraph->property("yMin").toDouble())
@@ -318,11 +332,50 @@ private slots:
         };
         QTRY_VERIFY(std::fabs(unitRatio() - 1) < 1e-9);
         QVERIFY(calc->script()->run(u"plot([1, 2]); legend('rising')"_s));
-        QTRY_VERIFY(legend->height() > 0);
+        QTRY_VERIFY(axesItem(u"figureLegend"_s) && axesItem(u"figureLegend"_s)->height() > 0);
+
+        // subplot: axes in a grid, each with its own graph, under one sgtitle.
+        QVERIFY(calc->script()->run(u"subplot(2, 2, 1); bar([3, 1, 2]); subplot(2, 2, 2); "
+                                    "scatter([1, 2, 3], [3, 1, 2], 80, [1, 2, 3], 'filled'); "
+                                    "subplot(2, 2, 3); histogram([1, 2, 2, 3, 3, 3]); "
+                                    "subplot(2, 2, 4); polarplot(linspace(0, 2 * Math.PI, 50), "
+                                    "linspace(0, 1, 50)); sgtitle('Four')"_s));
+        QList<QQuickItem *> graphs;
+        QTRY_VERIFY([&] {
+            graphs.clear();
+            for (QQuickItem *item : itemsUnder(scriptPane)) {
+                if (item->objectName() == u"scriptGraph"_s)
+                    graphs.append(item);
+            }
+            return graphs.size() == 4;
+        }());
+        auto *superTitle = window->findChild<QQuickItem *>(u"figureSuperTitle"_s);
+        QVERIFY(superTitle);
+        QTRY_VERIFY(superTitle->isVisible());
+        QCOMPARE(superTitle->property("text").toString(), u"Four"_s);
+        // Left and right, top and bottom, none over another.
+        std::sort(graphs.begin(), graphs.end(), [](QQuickItem *a, QQuickItem *b) {
+            const QPointF pa = a->mapToScene({});
+            const QPointF pb = b->mapToScene({});
+            return pa.y() + 1 < pb.y() || (std::fabs(pa.y() - pb.y()) <= 1 && pa.x() < pb.x());
+        });
+        QTRY_VERIFY(graphs[0]->width() > 0 && graphs[0]->height() > 0);
+        for (int i = 0; i < 4; ++i) {
+            for (int j = i + 1; j < 4; ++j) {
+                QVERIFY(!graphs[i]->mapRectToScene(graphs[i]->boundingRect())
+                             .intersects(graphs[j]->mapRectToScene(graphs[j]->boundingRect())));
+            }
+        }
+        QTRY_VERIFY(graphs[3]->property("polar").toBool());
+        QVERIFY(!graphs[0]->property("polar").toBool());
+        // The bars stand on 0 and reach above 3.
+        QTRY_VERIFY(graphs[0]->property("yMin").toDouble() <= 0 && graphs[0]->property("yMax").toDouble() >= 3);
+        screenshot(window, u"subplots"_s);
 
         // A run that plots nothing has no graph.
         QVERIFY(calc->script()->run(u"print('just text')"_s));
-        QTRY_VERIFY(!scriptGraph->isVisible());
+        QTRY_COMPARE(scriptPane->property("graph").value<QQuickItem *>(), nullptr);
+        QVERIFY(!window->findChild<QQuickItem *>(u"figureSuperTitle"_s)->isVisible());
         QVERIFY(output->isVisible());
         // Names from the side panel go where the script's cursor is.
         const QString script = scriptEditor->property("text").toString();

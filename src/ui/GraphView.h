@@ -2,7 +2,7 @@
 
 #include "core/Calculator.h"
 #include "core/Expression.h"
-#include "core/Figure.h"
+#include "core/Axes.h"
 
 #include <QColor>
 #include <QFont>
@@ -20,9 +20,10 @@
 // goes back to the standard view, and while the pointer is over it the
 // values of every curve at that x are shown.
 //
-// With a figure it also draws what a script plotted: lines through data
-// with MATLAB's line styles and markers, on linear or log axes, and the
-// view fits the data unless the script set limits.
+// With axes of a script's figure it also draws what the script plotted:
+// lines, steps, stems, bars, areas and scattered markers with MATLAB's
+// styles, on linear, log or polar axes, and the view fits the data
+// unless the script set limits.
 class GraphView : public QQuickPaintedItem
 {
     Q_OBJECT
@@ -31,8 +32,8 @@ class GraphView : public QQuickPaintedItem
     // Maps with expression, color and visible.
     Q_PROPERTY(QVariantList curves READ curves WRITE setCurves NOTIFY curvesChanged)
     // Drawn after the curves.
-    Q_PROPERTY(Figure *figure READ figure WRITE setFigure NOTIFY figureChanged)
-    // Colors in turn for the figure's series that have none.
+    Q_PROPERTY(Axes *axes READ axes WRITE setAxes NOTIFY axesChanged)
+    // Colors in turn for the axes' series that have none.
     Q_PROPERTY(QList<QColor> seriesColors READ seriesColors WRITE setSeriesColors NOTIFY seriesColorsChanged)
     Q_PROPERTY(qreal xMin READ xMin NOTIFY rangeChanged)
     Q_PROPERTY(qreal xMax READ xMax NOTIFY rangeChanged)
@@ -44,13 +45,14 @@ class GraphView : public QQuickPaintedItem
     Q_PROPERTY(qreal yStep READ yStep NOTIFY rangeChanged)
     Q_PROPERTY(bool xLog READ xLog NOTIFY rangeChanged)
     Q_PROPERTY(bool yLog READ yLog NOTIFY rangeChanged)
+    Q_PROPERTY(bool polar READ polar NOTIFY rangeChanged)
     Q_PROPERTY(bool showGrid MEMBER m_showGrid NOTIFY styleChanged)
     Q_PROPERTY(QColor backgroundColor MEMBER m_backgroundColor NOTIFY styleChanged)
     Q_PROPERTY(QColor gridColor MEMBER m_gridColor NOTIFY styleChanged)
     Q_PROPERTY(QColor axisColor MEMBER m_axisColor NOTIFY styleChanged)
     Q_PROPERTY(QColor textColor MEMBER m_textColor NOTIFY styleChanged)
     Q_PROPERTY(QFont font MEMBER m_font NOTIFY styleChanged)
-    // One entry per curve, then per series of the figure: what is wrong
+    // One entry per curve, then per series of the axes: what is wrong
     // with its expression, or empty.
     Q_PROPERTY(QStringList errors READ errors NOTIFY errorsChanged)
     Q_PROPERTY(bool hovering READ hovering NOTIFY hoverChanged)
@@ -63,8 +65,8 @@ public:
     void setCalculator(Calculator *calculator);
     QVariantList curves() const { return m_curves; }
     void setCurves(const QVariantList &curves);
-    Figure *figure() const { return m_figure; }
-    void setFigure(Figure *figure);
+    Axes *axes() const { return m_axes; }
+    void setAxes(Axes *axes);
     QList<QColor> seriesColors() const { return m_seriesColors; }
     void setSeriesColors(const QList<QColor> &colors);
     qreal xMin() const { return m_xMin; }
@@ -75,13 +77,14 @@ public:
     qreal yStep() const;
     bool xLog() const { return m_xLog; }
     bool yLog() const { return m_yLog; }
+    bool polar() const { return m_polar; }
     QStringList errors() const { return m_errors; }
     bool hovering() const { return m_hovering; }
     qreal hoverX() const { return m_hoverX; }
 
     Q_INVOKABLE void setRange(qreal xMin, qreal xMax, qreal yMin, qreal yMax);
-    // -10..10 across, the same scale up and down; for a figure, the view
-    // that fits its data.
+    // -10..10 across, the same scale up and down; for axes, the view
+    // that fits their data.
     Q_INVOKABLE void resetView();
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
@@ -96,7 +99,7 @@ public:
 signals:
     void calculatorChanged();
     void curvesChanged();
-    void figureChanged();
+    void axesChanged();
     void seriesColorsChanged();
     void rangeChanged();
     void styleChanged();
@@ -118,6 +121,7 @@ private:
 
     struct Curve
     {
+        Axes::Kind kind = Axes::Kind::Line;
         QString expression;
         ExprPtr expr;
         QString error;
@@ -135,16 +139,30 @@ private:
         // Invalid: the line's color, and no fill.
         QColor markerEdge;
         QColor markerFace;
+        // Filled with the marker's own color.
+        bool markerFill = false;
+        // Bars, areas and stems, in data units.
+        QList<QRectF> bars;
+        QList<double> lower;
+        qreal baseline = 0;
+        // Invalid: a darker face; transparent: none.
+        QColor edgeColor;
+        qreal faceAlpha = 1;
+        // Scattered markers: each one's size in pixels and color.
+        QList<qreal> sizes;
+        QList<QColor> colors;
         bool visible = true;
     };
 
     void compile();
-    // After the figure changed: its series, scales and the view.
+    // After the axes changed: their series, scales and the view.
     void scheduleSync();
-    void syncFigure();
+    void syncAxes();
     bool fitting() const;
-    // The view the figure's data and limits ask for.
+    // The view the axes' data and limits ask for.
     void fit();
+    // Polar axes: the data's radius, out to a ring, around the middle.
+    void fitPolar();
     // Changes the range without counting as the user's view.
     bool applyRange(qreal xMin, qreal xMax, qreal yMin, qreal yMax);
     void zoomAt(qreal factor, QPointF center);
@@ -160,13 +178,22 @@ private:
     Number sample(const Curve &curve, qreal x) const;
     QColor ink(const QColor &color) const;
     void paintGrid(QPainter *painter);
+    void paintTickLabels(QPainter *painter);
+    void paintPolarGrid(QPainter *painter);
+    // The radius polar axes show, the view's, and its rings' step.
+    qreal polarRadius() const;
+    qreal polarRadiusPixels() const;
     void paintCurves(QPainter *painter);
-    void paintMarkers(QPainter *painter, const Curve &curve, const QList<QPointF> &pixels);
+    // At `pixels`, of the points at `indices` for their own sizes and colors.
+    void paintMarkers(QPainter *painter, const Curve &curve, const QList<QPointF> &pixels,
+                      const QList<qsizetype> &indices);
+    // Where a point of data lands, NaN off a log axis.
+    QPointF toPixel(QPointF point) const;
     void paintHover(QPainter *painter);
 
     Calculator *m_calculator = nullptr;
     QVariantList m_curves;
-    QPointer<Figure> m_figure;
+    QPointer<Axes> m_axes;
     QList<QColor> m_seriesColors;
     QList<Curve> m_compiled;
     QStringList m_errors;
@@ -176,6 +203,7 @@ private:
     qreal m_yMax = 6;
     bool m_xLog = false;
     bool m_yLog = false;
+    bool m_polar = false;
     // Whether the figure's view is in charge, and whether the user moved
     // away from it.
     bool m_fitting = false;

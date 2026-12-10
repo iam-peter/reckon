@@ -1,0 +1,199 @@
+#include "Axes.h"
+
+#include <cmath>
+
+using namespace Qt::StringLiterals;
+
+namespace {
+
+QString kindName(Axes::Kind kind)
+{
+    switch (kind) {
+    case Axes::Kind::Line:
+        return u"line"_s;
+    case Axes::Kind::Stairs:
+        return u"stairs"_s;
+    case Axes::Kind::Stem:
+        return u"stem"_s;
+    case Axes::Kind::Bar:
+        return u"bar"_s;
+    case Axes::Kind::Area:
+        return u"area"_s;
+    case Axes::Kind::Scatter:
+        return u"scatter"_s;
+    }
+    return u"line"_s;
+}
+
+} // namespace
+
+Axes::Axes(const QRectF &cell, QObject *parent)
+    : QObject(parent)
+    , m_cell(cell)
+{
+}
+
+QVariantList Axes::entries() const
+{
+    QVariantList list;
+    for (int i = 0; i < m_series.size(); ++i) {
+        const Series &s = m_series[i];
+        list.append(QVariantMap{
+            {u"label"_s, labelOf(i)},
+            {u"kind"_s, kindName(s.kind)},
+            {u"expression"_s, s.expression},
+            {u"isData"_s, s.isData},
+            {u"color"_s, s.color},
+            {u"lineStyle"_s, s.lineStyle},
+            {u"lineWidth"_s, s.lineWidth},
+            {u"marker"_s, s.marker},
+            {u"markerSize"_s, s.markerSize},
+            {u"markerEdge"_s, s.markerEdge},
+            {u"markerFace"_s, s.markerFace},
+            {u"edgeColor"_s, s.edgeColor},
+            {u"faceAlpha"_s, s.faceAlpha},
+            {u"inLegend"_s, s.inLegend},
+        });
+    }
+    return list;
+}
+
+QString Axes::labelOf(int index) const
+{
+    const Series &s = m_series[index];
+    if (!s.label.isEmpty())
+        return s.label;
+    if (!s.expression.isEmpty())
+        return s.expression;
+    return u"data%1"_s.arg(index + 1);
+}
+
+QVariantList Axes::limitList() const
+{
+    QVariantList list;
+    for (double limit : m_limits)
+        list.append(limit);
+    return list;
+}
+
+bool Axes::fitted() const
+{
+    if (m_xLog || m_yLog || m_equal || m_tight || m_polar)
+        return true;
+    for (double limit : m_limits) {
+        if (!std::isnan(limit))
+            return true;
+    }
+    for (const Series &s : m_series) {
+        if (s.fitted)
+            return true;
+    }
+    return false;
+}
+
+void Axes::reset()
+{
+    m_series.clear();
+    m_title.clear();
+    m_xLabel.clear();
+    m_yLabel.clear();
+    m_legend = false;
+    m_grid = -1;
+    m_xLog = false;
+    m_yLog = false;
+    m_limits = {Auto, Auto, Auto, Auto};
+    m_equal = false;
+    m_tight = false;
+    m_polar = false;
+    m_rLimit = Auto;
+}
+
+QString Axes::add(const QList<Series> &added, bool polar, bool xLog, bool yLog)
+{
+    if (m_hold && !m_series.isEmpty() && polar != m_polar) {
+        return polar ? u"Polar plots cannot join Cartesian ones while hold is on"_s
+                     : u"Cartesian plots cannot join polar ones while hold is on"_s;
+    }
+    if (!m_hold)
+        reset();
+    m_polar = polar;
+    if (xLog)
+        m_xLog = true;
+    if (yLog)
+        m_yLog = true;
+    m_series.append(added);
+    emit changed();
+    return {};
+}
+
+void Axes::addCurve(const QString &expression, const QString &color)
+{
+    Series series;
+    series.expression = expression;
+    series.color = color;
+    series.fitted = false;
+    m_series.append(series);
+    emit changed();
+}
+
+void Axes::setText(const QString &which, const QString &text)
+{
+    if (which == u"title")
+        m_title = text;
+    else if (which == u"xlabel")
+        m_xLabel = text;
+    else if (which == u"ylabel")
+        m_yLabel = text;
+    emit changed();
+}
+
+void Axes::setLegend(bool shown)
+{
+    m_legend = shown;
+    emit changed();
+}
+
+void Axes::setLabels(const QStringList &labels)
+{
+    for (qsizetype i = 0; i < m_series.size(); ++i) {
+        m_series[i].inLegend = i < labels.size();
+        if (i < labels.size())
+            m_series[i].label = labels[i];
+    }
+    m_legend = true;
+    emit changed();
+}
+
+void Axes::setGrid(int grid)
+{
+    m_grid = grid;
+    emit changed();
+}
+
+void Axes::setHold(bool hold)
+{
+    m_hold = hold;
+    emit changed();
+}
+
+void Axes::setView(const QList<double> &limits, bool equal, bool tight)
+{
+    m_limits = limits;
+    m_equal = equal;
+    m_tight = tight;
+    emit changed();
+}
+
+void Axes::setRLimit(double limit)
+{
+    m_rLimit = limit;
+    emit changed();
+}
+
+void Axes::setColormap(const QString &name)
+{
+    if (m_colormap == name)
+        return;
+    m_colormap = name;
+    emit changed();
+}

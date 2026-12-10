@@ -2,6 +2,7 @@
 
 #include "PlotStyle.h"
 #include "core/Calculator.h"
+#include "core/Colormap.h"
 #include "core/Environment.h"
 
 #include <QFontMetricsF>
@@ -9,10 +10,13 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPolygonF>
+#include <QtMath>
 #include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 using namespace Qt::StringLiterals;
 
@@ -175,7 +179,7 @@ void GraphView::setCalculator(Calculator *calculator)
     }
     emit calculatorChanged();
     compile();
-    if (m_figure)
+    if (m_axes)
         scheduleSync();
 }
 
@@ -188,16 +192,16 @@ void GraphView::setCurves(const QVariantList &curves)
     compile();
 }
 
-void GraphView::setFigure(Figure *figure)
+void GraphView::setAxes(Axes *axes)
 {
-    if (m_figure == figure)
+    if (m_axes == axes)
         return;
-    if (m_figure)
-        disconnect(m_figure, nullptr, this, nullptr);
-    m_figure = figure;
-    if (m_figure)
-        connect(m_figure, &Figure::changed, this, &GraphView::scheduleSync);
-    emit figureChanged();
+    if (m_axes)
+        disconnect(m_axes, nullptr, this, nullptr);
+    m_axes = axes;
+    if (m_axes)
+        connect(m_axes, &Axes::changed, this, &GraphView::scheduleSync);
+    emit axesChanged();
     scheduleSync();
 }
 
@@ -210,7 +214,7 @@ void GraphView::setSeriesColors(const QList<QColor> &colors)
     compile();
 }
 
-// A script changes the figure a command at a time; the graph follows
+// A script changes the axes a command at a time; the graph follows
 // once it is done.
 void GraphView::scheduleSync()
 {
@@ -219,19 +223,21 @@ void GraphView::scheduleSync()
     m_syncQueued = true;
     QMetaObject::invokeMethod(this, [this] {
         m_syncQueued = false;
-        syncFigure();
+        syncAxes();
     }, Qt::QueuedConnection);
 }
 
-void GraphView::syncFigure()
+void GraphView::syncAxes()
 {
     const bool wasFitting = m_fitting;
     m_fitting = fitting();
-    const bool xLog = m_figure && m_figure->xLog();
-    const bool yLog = m_figure && m_figure->yLog();
-    const bool scalesChanged = xLog != m_xLog || yLog != m_yLog;
+    const bool xLog = m_axes && m_axes->xLog() && !m_axes->polar();
+    const bool yLog = m_axes && m_axes->yLog() && !m_axes->polar();
+    const bool polar = m_axes && m_axes->polar();
+    const bool scalesChanged = xLog != m_xLog || yLog != m_yLog || polar != m_polar;
     m_xLog = xLog;
     m_yLog = yLog;
+    m_polar = polar;
     compile();
     if (m_fitting) {
         m_userView = false;
@@ -245,7 +251,7 @@ void GraphView::syncFigure()
 
 bool GraphView::fitting() const
 {
-    return m_figure && m_figure->fitted();
+    return m_axes && m_axes->fitted();
 }
 
 void GraphView::compile()
@@ -261,6 +267,7 @@ void GraphView::compile()
             curve.error = error.message;
         }
     };
+    auto colorOf = [](const QString &name) { return name.isEmpty() ? QColor() : QColor::fromString(name); };
     for (const QVariant &variant : std::as_const(m_curves)) {
         const QVariantMap map = variant.toMap();
         Curve curve;
@@ -271,11 +278,24 @@ void GraphView::compile()
         errors.append(curve.error);
         m_compiled.append(curve);
     }
-    if (m_figure) {
-        const QList<Figure::Series> &series = m_figure->series();
+    if (m_axes) {
+        const QList<Axes::Series> &series = m_axes->series();
+        // The values scattered markers take their colors from span the
+        // colormap, across all the axes' series, as MATLAB's clim does.
+        qreal low = qInf();
+        qreal high = -qInf();
+        for (const Axes::Series &one : series) {
+            for (double v : one.colorValues) {
+                if (std::isfinite(v)) {
+                    low = std::min<qreal>(low, v);
+                    high = std::max<qreal>(high, v);
+                }
+            }
+        }
         for (qsizetype i = 0; i < series.size(); ++i) {
-            const Figure::Series &one = series[i];
+            const Axes::Series &one = series[i];
             Curve curve;
+            curve.kind = one.kind;
             curve.data = one.isData;
             if (one.isData)
                 curve.points = one.points;
@@ -283,7 +303,7 @@ void GraphView::compile()
                 curve.expression = one.expression.trimmed();
             curve.from = one.from;
             curve.to = one.to;
-            curve.color = one.color.isEmpty() ? QColor() : QColor::fromString(one.color);
+            curve.color = colorOf(one.color);
             if (!curve.color.isValid() && !m_seriesColors.isEmpty())
                 curve.color = m_seriesColors[i % m_seriesColors.size()];
             if (!curve.color.isValid())
@@ -293,10 +313,18 @@ void GraphView::compile()
             curve.width = one.lineWidth * 4 / 3;
             curve.marker = one.marker.isEmpty() ? QChar() : one.marker[0];
             curve.markerSize = one.markerSize * 4 / 3;
-            curve.markerEdge = one.markerEdge.isEmpty() ? QColor()
-                               : one.markerEdge == u"none" ? QColor(Qt::transparent)
-                                                           : QColor::fromString(one.markerEdge);
-            curve.markerFace = one.markerFace == u"none" ? QColor() : QColor::fromString(one.markerFace);
+            curve.markerEdge = one.markerEdge == u"none" ? QColor(Qt::transparent) : colorOf(one.markerEdge);
+            curve.markerFill = one.markerFace == u"fill";
+            curve.markerFace = one.markerFace == u"none" || curve.markerFill ? QColor() : colorOf(one.markerFace);
+            curve.bars = one.bars;
+            curve.lower = one.lower;
+            curve.baseline = one.baseline;
+            curve.edgeColor = one.edgeColor == u"none" ? QColor(Qt::transparent) : colorOf(one.edgeColor);
+            curve.faceAlpha = one.faceAlpha;
+            for (double size : one.sizes)
+                curve.sizes.append(size * 4 / 3);
+            for (double v : one.colorValues)
+                curve.colors.append(Colormap::at(m_axes->colormap(), high > low ? (v - low) / (high - low) : 0.5));
             parse(curve);
             errors.append(curve.error);
             m_compiled.append(curve);
@@ -348,10 +376,56 @@ void GraphView::resetView()
     applyRange(-10, 10, -10 * aspect, 10 * aspect);
 }
 
+qreal GraphView::polarRadiusPixels() const
+{
+    const QFontMetricsF metrics(m_font);
+    const qreal room = std::min(width(), height()) / 2;
+    // Room for the angles' labels around it, however small it gets.
+    const qreal margin = metrics.height() * 1.4;
+    return std::max(room - margin, room * 0.25);
+}
+
+// The radius that fits the view, as the zoom has it.
+qreal GraphView::polarRadius() const
+{
+    return width() > 0 ? polarRadiusPixels() * (m_xMax - m_xMin) / width() : 1;
+}
+
+void GraphView::fitPolar()
+{
+    qreal radius = m_axes ? m_axes->rLimit() : None;
+    if (!(radius > 0)) {
+        radius = 0;
+        for (const Curve &curve : std::as_const(m_compiled)) {
+            if (!curve.visible)
+                continue;
+            for (const QPointF &p : curve.points) {
+                const qreal r = std::hypot(p.x(), p.y());
+                if (std::isfinite(r))
+                    radius = std::max(radius, r);
+            }
+        }
+        if (!(radius > 0))
+            radius = 1;
+        // Out to the next ring.
+        const qreal step = niceStep(radius / 4);
+        radius = std::ceil(radius / step - 1e-9) * step;
+    }
+    const qreal pixels = polarRadiusPixels();
+    const qreal unit = pixels > 0 ? radius / pixels : 1;
+    const qreal w = width() > 0 ? width() : 2 * pixels;
+    const qreal h = height() > 0 ? height() : 2 * pixels;
+    applyRange(-w / 2 * unit, w / 2 * unit, -h / 2 * unit, h / 2 * unit);
+}
+
 void GraphView::fit()
 {
-    QList<double> limits = m_figure ? m_figure->limits() : QList<double>(4, None);
-    const bool tight = m_figure && m_figure->tight();
+    if (m_polar) {
+        fitPolar();
+        return;
+    }
+    QList<double> limits = m_axes ? m_axes->limits() : QList<double>(4, None);
+    const bool tight = m_axes && m_axes->tight();
     auto usable = [](bool log, qreal v) { return std::isfinite(v) && (!log || v > 0); };
     for (int k = 0; k < 4; ++k) {
         if (!usable(k < 2 ? m_xLog : m_yLog, limits[k]))
@@ -366,13 +440,20 @@ void GraphView::fit()
         lo = std::min(lo, v);
         hi = std::max(hi, v);
     };
+    auto usablePoint = [&](QPointF p) { return usable(m_xLog, p.x()) && usable(m_yLog, p.y()); };
     for (const Curve &curve : std::as_const(m_compiled)) {
         if (!curve.visible)
             continue;
         if (curve.data) {
             for (const QPointF &p : curve.points) {
-                if (usable(m_xLog, p.x()) && usable(m_yLog, p.y()))
+                if (usablePoint(p))
                     extend(p.x());
+            }
+            for (const QRectF &bar : curve.bars) {
+                for (qreal x : {bar.left(), bar.right()}) {
+                    if (usable(m_xLog, x))
+                        extend(x);
+                }
             }
         } else if (curve.expr) {
             const bool bounded = std::isfinite(curve.from) && std::isfinite(curve.to);
@@ -382,8 +463,9 @@ void GraphView::fit()
     }
     const auto [x0, x1] = span(m_xLog, lo, hi, limits[0], limits[1], tight, width(), XTickSpacing);
 
-    // Along y the data, and the expressions sampled across x, leaving out
-    // the far reaches of asymptotes.
+    // Along y the data, with what bars, areas and stems stand on, and the
+    // expressions sampled across x, leaving out the far reaches of
+    // asymptotes.
     lo = qInf();
     hi = -qInf();
     for (const Curve &curve : std::as_const(m_compiled)) {
@@ -391,9 +473,21 @@ void GraphView::fit()
             continue;
         if (curve.data) {
             for (const QPointF &p : curve.points) {
-                if (usable(m_xLog, p.x()) && usable(m_yLog, p.y()))
+                if (usablePoint(p))
                     extend(p.y());
             }
+            for (const QRectF &bar : curve.bars) {
+                for (qreal y : {bar.top(), bar.bottom()}) {
+                    if (usable(m_yLog, y))
+                        extend(y);
+                }
+            }
+            for (qreal y : curve.lower) {
+                if (usable(m_yLog, y))
+                    extend(y);
+            }
+            if (curve.kind == Axes::Kind::Stem && usable(m_yLog, curve.baseline))
+                extend(curve.baseline);
             continue;
         }
         if (!curve.expr)
@@ -426,7 +520,7 @@ void GraphView::fit()
     // axis equal: a unit as long across as up, by widening one way.
     qreal xa = x0;
     qreal xb = x1;
-    if (m_figure && m_figure->equal() && !m_xLog && !m_yLog && width() > 0 && height() > 0) {
+    if (m_axes && m_axes->equal() && !m_xLog && !m_yLog && width() > 0 && height() > 0) {
         const qreal ux = (xb - xa) / width();
         const qreal uy = (y1 - y0) / height();
         if (ux > uy) {
@@ -454,6 +548,9 @@ void GraphView::zoomOut()
 
 void GraphView::zoomAt(qreal factor, QPointF center)
 {
+    // Polar axes keep their middle in the middle.
+    if (m_polar)
+        center = QPointF(toPixelX(0), toPixelY(0));
     const qreal x = tx(fromPixelX(center.x()));
     const qreal y = ty(fromPixelY(center.y()));
     const qreal xRange = (tx(m_xMax) - tx(m_xMin)) * factor;
@@ -538,10 +635,65 @@ void GraphView::paint(QPainter *painter)
     if (width() < 2 || height() < 2)
         return;
     painter->setFont(m_font);
-    paintGrid(painter);
+    // Bars and areas would hide the labels under them.
+    const bool patches = std::any_of(m_compiled.cbegin(), m_compiled.cend(), [](const Curve &curve) {
+        return curve.visible && (curve.kind == Axes::Kind::Bar || curve.kind == Axes::Kind::Area);
+    });
+    if (m_polar) {
+        paintPolarGrid(painter);
+    } else {
+        paintGrid(painter);
+        if (!patches)
+            paintTickLabels(painter);
+    }
     paintCurves(painter);
+    if (!m_polar && patches)
+        paintTickLabels(painter);
     if (m_hovering)
         paintHover(painter);
+}
+
+// Rings at even radii, spokes every 30 degrees, labelled outside.
+void GraphView::paintPolarGrid(QPainter *painter)
+{
+    const QPointF middle(toPixelX(0), toPixelY(0));
+    const qreal radius = polarRadius();
+    const qreal pixels = polarRadiusPixels();
+    if (!(radius > 0) || !(pixels > 0))
+        return;
+    const qreal step = niceStep(radius / 4);
+    const qreal perUnit = pixels / radius;
+    const QFontMetricsF metrics(m_font);
+    painter->setBrush(Qt::NoBrush);
+    if (m_showGrid) {
+        painter->setPen(QPen(m_gridColor, 1));
+        for (qreal r = step; r < radius - step * 1e-6; r += step)
+            painter->drawEllipse(middle, r * perUnit, r * perUnit);
+        for (int degrees = 0; degrees < 360; degrees += 30) {
+            const qreal a = qDegreesToRadians(qreal(degrees));
+            painter->drawLine(middle, middle + QPointF(std::cos(a), -std::sin(a)) * pixels);
+        }
+    }
+    painter->setPen(QPen(m_axisColor, 1.5));
+    painter->drawEllipse(middle, pixels, pixels);
+    painter->setPen(m_textColor);
+    // Fewer labels around small axes, so they keep apart.
+    const qreal labelWidth = metrics.horizontalAdvance(u"330°"_s) + 6;
+    const int angleStep = 2 * std::numbers::pi * pixels / 12 >= labelWidth ? 30 : 2 * std::numbers::pi * pixels / 4 >= labelWidth ? 90 : 360;
+    for (int degrees = 0; degrees < 360; degrees += angleStep) {
+        const qreal a = qDegreesToRadians(qreal(degrees));
+        const QPointF at = middle + QPointF(std::cos(a), -std::sin(a)) * (pixels + metrics.height() * 0.8);
+        painter->drawText(QRectF(at.x() - 30, at.y() - metrics.height() / 2, 60, metrics.height()), Qt::AlignCenter,
+                          u"%1°"_s.arg(degrees));
+    }
+    // The radii along the spoke at 80 degrees, as MATLAB has them.
+    const qreal a = qDegreesToRadians(80.0);
+    const qreal every = step * std::max(1.0, std::ceil(metrics.height() * 1.2 / (step * perUnit)));
+    for (qreal r = every; r <= radius + step * 1e-6; r += every) {
+        const QPointF at = middle + QPointF(std::cos(a), -std::sin(a)) * (r * perUnit);
+        painter->drawText(QRectF(at.x() + 3, at.y() - metrics.height(), 80, metrics.height()),
+                          Qt::AlignLeft | Qt::AlignBottom, tickLabel(r, step));
+    }
 }
 
 // From the scale alone, units per pixel, and not from how many ticks the
@@ -594,6 +746,17 @@ void GraphView::paintGrid(QPainter *painter)
     if (yAxisVisible)
         painter->drawLine(QPointF(axisX, 0), QPointF(axisX, height()));
 
+}
+
+void GraphView::paintTickLabels(QPainter *painter)
+{
+    const Ticks xTicks = ticksFor(m_xLog, m_xMin, m_xMax, width(), XTickSpacing);
+    const Ticks yTicks = ticksFor(m_yLog, m_yMin, m_yMax, height(), YTickSpacing);
+    const QFontMetricsF metrics(m_font);
+    const bool xAxisVisible = !m_yLog && m_yMin <= 0 && m_yMax >= 0;
+    const bool yAxisVisible = !m_xLog && m_xMin <= 0 && m_xMax >= 0;
+    const qreal axisY = xAxisVisible ? toPixelY(0) : (m_yMax < 0 ? 0 : height());
+    const qreal axisX = yAxisVisible ? toPixelX(0) : (m_xMin > 0 ? 0 : width());
     auto label = [](const Ticks &ticks, qreal value) {
         return ticks.decades ? decadeLabel(value) : tickLabel(value, ticks.step);
     };
@@ -628,32 +791,120 @@ void GraphView::paintGrid(QPainter *painter)
         painter->drawText(QRectF(axisX - 44, axisY + 4, 40, metrics.height()), Qt::AlignRight | Qt::AlignTop, u"0"_s);
 }
 
+QPointF GraphView::toPixel(QPointF point) const
+{
+    return {toPixelX(point.x()), toPixelY(point.y())};
+}
+
 void GraphView::paintCurves(QPainter *painter)
 {
     const qreal limit = height() * 10;
     const qreal reach = width() * 10;
+    auto bounded = [&](QPointF pixel) {
+        return QPointF(qBound(-reach, pixel.x(), reach), qBound(-limit, pixel.y(), limit));
+    };
+    auto finite = [](QPointF pixel) { return std::isfinite(pixel.x()) && std::isfinite(pixel.y()); };
     for (const Curve &curve : std::as_const(m_compiled)) {
         if (!curve.visible || (!curve.data && !curve.expr))
             continue;
+        const QColor color = ink(curve.color);
+        QColor face = color;
+        face.setAlphaF(float(curve.faceAlpha));
+        const QColor edge = curve.edgeColor.isValid() ? curve.edgeColor : color.darker(140);
         QPainterPath path;
         QList<QPointF> markers;
+        QList<qsizetype> indices;
+
+        if (curve.kind == Axes::Kind::Bar) {
+            // A bar from a log axis' missing zero starts at its edge.
+            auto edgeX = [&](qreal x) {
+                const qreal px = toPixelX(x);
+                return std::isfinite(px) ? qBound(-reach, px, reach) : -1.0;
+            };
+            auto edgeY = [&](qreal y) {
+                const qreal py = toPixelY(y);
+                return std::isfinite(py) ? qBound(-limit, py, limit) : height() + 1;
+            };
+            painter->setPen(edge.alpha() == 0 ? QPen(Qt::NoPen) : QPen(edge, 1));
+            painter->setBrush(face);
+            for (const QRectF &bar : curve.bars) {
+                const QRectF pixels = QRectF(QPointF(edgeX(bar.left()), edgeY(bar.top())),
+                                             QPointF(edgeX(bar.right()), edgeY(bar.bottom())))
+                                          .normalized();
+                painter->drawRect(pixels);
+            }
+            continue;
+        }
+
+        if (curve.kind == Axes::Kind::Area) {
+            // Each run of points without a gap is one patch between its
+            // top and bottom edges.
+            auto patch = [&](qsizetype from, qsizetype to) {
+                if (to - from < 1)
+                    return;
+                QPolygonF polygon;
+                for (qsizetype k = from; k <= to; ++k)
+                    polygon.append(bounded(toPixel(curve.points[k])));
+                for (qsizetype k = to; k >= from; --k) {
+                    const qreal py = toPixelY(curve.lower[k]);
+                    polygon.append(bounded(QPointF(toPixelX(curve.points[k].x()),
+                                                   std::isfinite(py) ? py : height() + 1)));
+                }
+                painter->setPen(edge.alpha() == 0 ? QPen(Qt::NoPen) : QPen(edge, 1));
+                painter->setBrush(face);
+                painter->drawPolygon(polygon);
+            };
+            qsizetype start = -1;
+            for (qsizetype k = 0; k <= curve.points.size(); ++k) {
+                const bool good = k < curve.points.size() && finite(toPixel(curve.points[k]))
+                                  && k < curve.lower.size();
+                if (good && start < 0)
+                    start = k;
+                if (!good && start >= 0) {
+                    patch(start, k - 1);
+                    start = -1;
+                }
+            }
+            continue;
+        }
+
         if (curve.data) {
             bool penDown = false;
-            for (const QPointF &p : curve.points) {
-                const qreal px = toPixelX(p.x());
-                const qreal py = toPixelY(p.y());
-                if (!std::isfinite(px) || !std::isfinite(py)) {
+            QPointF last;
+            for (qsizetype k = 0; k < curve.points.size(); ++k) {
+                const QPointF pixel = toPixel(curve.points[k]);
+                if (!finite(pixel)) {
                     penDown = false;
                     continue;
                 }
-                const QPointF pixel(qBound(-reach, px, reach), qBound(-limit, py, limit));
-                if (penDown)
-                    path.lineTo(pixel);
-                else
-                    path.moveTo(pixel);
+                const QPointF at = bounded(pixel);
+                if (curve.kind == Axes::Kind::Stem) {
+                    const qreal base = toPixelY(curve.baseline);
+                    path.moveTo(at.x(), std::isfinite(base) ? qBound(-limit, base, limit) : height() + 1);
+                    path.lineTo(at);
+                } else if (!penDown) {
+                    path.moveTo(at);
+                } else if (curve.kind == Axes::Kind::Stairs) {
+                    // Level until the next x, then up or down to it.
+                    path.lineTo(at.x(), last.y());
+                    path.lineTo(at);
+                } else {
+                    path.lineTo(at);
+                }
                 penDown = true;
-                if (!curve.marker.isNull())
-                    markers.append(pixel);
+                last = at;
+                if (!curve.marker.isNull()) {
+                    markers.append(at);
+                    indices.append(k);
+                }
+            }
+            if (curve.kind == Axes::Kind::Stem) {
+                // The line the stems stand on, across the view.
+                const qreal base = toPixelY(curve.baseline);
+                if (std::isfinite(base) && base >= 0 && base <= height()) {
+                    painter->setPen(QPen(m_axisColor, 1));
+                    painter->drawLine(QPointF(0, base), QPointF(width(), base));
+                }
             }
         } else {
             // Across the view, or the part of it the curve's interval covers.
@@ -694,32 +945,38 @@ void GraphView::paintCurves(QPainter *painter)
                 for (int i = 0; i < CurveMarkers; ++i) {
                     const qreal x = fromTx(t0 + (t1 - t0) * i / (CurveMarkers - 1));
                     const qreal py = toPixelY(sample(curve, x));
-                    if (std::isfinite(py))
+                    if (std::isfinite(py)) {
                         markers.append({toPixelX(x), py});
+                        indices.append(-1);
+                    }
                 }
             }
         }
-        const QColor color = ink(curve.color);
-        if (curve.pen != Qt::NoPen) {
+        if (curve.pen != Qt::NoPen && curve.kind != Axes::Kind::Scatter) {
             const bool dashed = curve.pen != Qt::SolidLine;
             painter->setPen(QPen(color, curve.width, curve.pen, dashed ? Qt::FlatCap : Qt::RoundCap, Qt::RoundJoin));
             painter->setBrush(Qt::NoBrush);
             painter->drawPath(path);
         }
-        paintMarkers(painter, curve, markers);
+        paintMarkers(painter, curve, markers, indices);
     }
 }
 
-void GraphView::paintMarkers(QPainter *painter, const Curve &curve, const QList<QPointF> &pixels)
+void GraphView::paintMarkers(QPainter *painter, const Curve &curve, const QList<QPointF> &pixels,
+                             const QList<qsizetype> &indices)
 {
     if (curve.marker.isNull())
         return;
-    const QColor edge = curve.markerEdge.isValid() ? curve.markerEdge : ink(curve.color);
-    const QRectF bounds = boundingRect().adjusted(-curve.markerSize, -curve.markerSize, curve.markerSize,
-                                                  curve.markerSize);
-    for (const QPointF &pixel : pixels) {
-        if (bounds.contains(pixel))
-            PlotStyle::drawMarker(painter, pixel, curve.marker, curve.markerSize, edge, curve.markerFace);
+    const QColor color = ink(curve.color);
+    for (qsizetype k = 0; k < pixels.size(); ++k) {
+        const qsizetype index = indices.value(k, -1);
+        const qreal size = index >= 0 && index < curve.sizes.size() ? curve.sizes[index] : curve.markerSize;
+        const QColor own = index >= 0 && index < curve.colors.size() ? curve.colors[index] : color;
+        const QColor edge = curve.markerEdge.isValid() ? curve.markerEdge : own;
+        const QColor face = curve.markerFill ? own : curve.markerFace;
+        const QRectF bounds = boundingRect().adjusted(-size, -size, size, size);
+        if (bounds.contains(pixels[k]))
+            PlotStyle::drawMarker(painter, pixels[k], curve.marker, size, edge, face);
     }
 }
 
@@ -727,27 +984,58 @@ void GraphView::paintHover(QPainter *painter)
 {
     const qreal x = m_hoverX;
     const qreal px = toPixelX(x);
-    painter->setPen(QPen(m_axisColor, 1, Qt::DashLine));
-    painter->drawLine(QPointF(px, 0), QPointF(px, height()));
+    if (!m_polar) {
+        painter->setPen(QPen(m_axisColor, 1, Qt::DashLine));
+        painter->drawLine(QPointF(px, 0), QPointF(px, height()));
+    }
 
     const QFontMetricsF metrics(m_font);
-    QStringList lines{u"x = %1"_s.arg(QString::number(x, 'g', 6))};
-    QList<QColor> colors{m_textColor};
+    QStringList lines;
+    QList<QColor> colors;
+    if (!m_polar) {
+        lines.append(u"x = %1"_s.arg(QString::number(x, 'g', 6)));
+        colors.append(m_textColor);
+    }
     auto dot = [&](QPointF at, const QColor &color) {
         painter->setPen(QPen(m_backgroundColor, 2));
         painter->setBrush(color);
         painter->drawEllipse(at, 4, 4);
     };
+    auto number = [](qreal v) { return QString::number(v, 'g', 6); };
     for (const Curve &curve : std::as_const(m_compiled)) {
         if (!curve.visible)
             continue;
         const QColor color = ink(curve.color);
+        if (curve.kind == Axes::Kind::Bar) {
+            // The bar under the pointer.
+            for (qsizetype k = 0; k < curve.bars.size(); ++k) {
+                const QRectF &bar = curve.bars[k];
+                const QRectF pixels = QRectF(toPixel(bar.topLeft()), toPixel(bar.bottomRight())).normalized();
+                if (pixels.contains(m_hoverPos)) {
+                    // Which point the bar belongs to: its middle along the bars.
+                    const QPointF *point = nullptr;
+                    for (const QPointF &p : curve.points) {
+                        if (bar.contains(p) || std::fabs(p.x() - bar.center().x()) < 1e-9
+                            || std::fabs(p.y() - bar.center().y()) < 1e-9) {
+                            point = &p;
+                            break;
+                        }
+                    }
+                    if (point) {
+                        lines.append(u"(%1, %2)"_s.arg(number(point->x()), number(point->y())));
+                        colors.append(color);
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
         if (curve.data) {
             // The point of the series nearest the pointer, if near enough.
             qreal best = HoverReach * HoverReach;
             const QPointF *nearest = nullptr;
             for (const QPointF &p : curve.points) {
-                const QPointF d = QPointF(toPixelX(p.x()), toPixelY(p.y())) - m_hoverPos;
+                const QPointF d = toPixel(p) - m_hoverPos;
                 const qreal distance = d.x() * d.x() + d.y() * d.y();
                 if (distance < best) {
                     best = distance;
@@ -755,9 +1043,15 @@ void GraphView::paintHover(QPainter *painter)
                 }
             }
             if (nearest) {
-                dot(QPointF(toPixelX(nearest->x()), toPixelY(nearest->y())), color);
-                lines.append(u"(%1, %2)"_s.arg(QString::number(nearest->x(), 'g', 6),
-                                               QString::number(nearest->y(), 'g', 6)));
+                dot(toPixel(*nearest), color);
+                if (m_polar) {
+                    qreal angle = qRadiansToDegrees(std::atan2(nearest->y(), nearest->x()));
+                    if (angle < 0)
+                        angle += 360;
+                    lines.append(u"θ = %1°, r = %2"_s.arg(number(angle), number(std::hypot(nearest->x(), nearest->y()))));
+                } else {
+                    lines.append(u"(%1, %2)"_s.arg(number(nearest->x()), number(nearest->y())));
+                }
                 colors.append(color);
             }
             continue;
@@ -770,9 +1064,11 @@ void GraphView::paintHover(QPainter *painter)
         const qreal py = toPixelY(y);
         if (py >= 0 && py <= height())
             dot(QPointF(px, py), color);
-        lines.append(u"y = %1"_s.arg(QString::number(y, 'g', 6)));
+        lines.append(u"y = %1"_s.arg(number(y)));
         colors.append(color);
     }
+    if (lines.isEmpty())
+        return;
     qreal w = 0;
     for (const QString &line : lines)
         w = qMax(w, metrics.horizontalAdvance(line));
@@ -797,12 +1093,15 @@ void GraphView::paintHover(QPainter *painter)
 
 void GraphView::mousePressEvent(QMouseEvent *event)
 {
-    m_dragging = true;
+    m_dragging = !m_polar;
     m_dragStart = event->position();
     m_dragTx = tx(m_xMin);
     m_dragTy = ty(m_yMin);
     event->accept();
 }
+
+
+
 
 void GraphView::mouseMoveEvent(QMouseEvent *event)
 {
@@ -864,7 +1163,7 @@ void GraphView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeome
     QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
     if (newGeometry.size() == oldGeometry.size())
         return;
-    // A figure's own view fits its new size, until the user moves it.
+    // The axes' own view fits its new size, until the user moves it.
     if (m_fitting && !m_userView) {
         fit();
         return;

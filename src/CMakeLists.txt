@@ -15,6 +15,8 @@ qt_add_qml_module(reckon_core
         core/Models.h core/Models.cpp
         core/Calculator.h core/Calculator.cpp
         core/Worksheet.h core/Worksheet.cpp
+        core/Axes.h core/Axes.cpp
+        core/Colormap.h core/Colormap.cpp
         core/Figure.h core/Figure.cpp
         core/ScriptEngine.h core/ScriptEngine.cpp
         core/ScriptLibrary.h core/ScriptLibrary.cpp
@@ -38,6 +40,7 @@ qt_add_qml_module(reckon_ui
     DEPENDENCIES Reckon.Core
     QML_FILES
         qml/Main.qml
+        qml/AxesView.qml
         qml/AppSettings.qml
         qml/Theme.qml
         qml/Icons.qml

@@ -21,23 +21,37 @@ ColumnLayout {
     property string scriptDirectory: ""
     property alias library: library
     property string current: ""
-    property alias graph: scriptGraph
+    // The graph of the first axes, which each run makes anew.
+    property GraphView graph: null
     readonly property Figure figure: calculator.script.figure
-    // The figure's series, each with its color, the palette's where the
-    // script gave none.
-    readonly property var entries: figure.entries.map((entry, i) => Object.assign({}, entry, {
-        color: entry.color !== "" ? entry.color : String(Theme.curveColor(i)),
-        error: scriptGraph.errors[i] ?? "",
-    }))
-    // The curves of expressions, which the Graph tab can take.
-    readonly property var curves: entries.filter(entry => !entry.isData).map(entry => ({
-        expression: entry.expression,
-        color: entry.color,
-        visible: true,
-    }))
+    // The curves of expressions in all the axes, which the Graph tab can
+    // take, in the colors they are drawn in.
+    readonly property var curves: {
+        const curves = []
+        for (const axes of figure.axes) {
+            axes.entries.forEach((entry, i) => {
+                if (!entry.isData)
+                    curves.push({
+                        expression: entry.expression,
+                        color: entry.color !== "" ? entry.color : String(Theme.curveColor(i)),
+                        visible: true,
+                    })
+            })
+        }
+        return curves
+    }
 
     // The copy button: these curves should go to the Graph tab.
     signal copyToGraphRequested(var curves)
+
+    // Calls `f` with the graph of each axes.
+    function eachGraph(f) {
+        for (let i = 0; i < axesRepeater.count; ++i) {
+            const view = axesRepeater.itemAt(i) as AxesView
+            if (view)
+                f(view.graph)
+        }
+    }
 
     spacing: 4
 
@@ -58,7 +72,9 @@ ColumnLayout {
 // Plotting works as in MATLAB and draws under the script:
 //   plot(x, y, "r--o"), fplot("sin(x)", [0, 2 * pi]), linspace(0, 1, 50)
 //   hold("on"), title, xlabel, ylabel, legend, grid, axis, xlim, ylim
-//   semilogx, semilogy, loglog, and figure() to start over
+//   semilogx, semilogy, loglog, scatter, bar, barh, histogram, stem,
+//   stairs, area, polarplot, rlim, colormap, subplot, sgtitle,
+//   and figure() to start over
 // Each run starts with an empty figure; the chart button copies its
 // curves of expressions to the Graph tab. A script named "startup" runs
 // when Reckon starts, a good place for functions used often.
@@ -268,9 +284,13 @@ legend()
             PanelHeader {
                 Layout.fillWidth: true
                 title: qsTr("Graph")
-                IconButton { iconName: "zoom-in"; tip: qsTr("Zoom in"); onClicked: scriptGraph.zoomIn() }
-                IconButton { iconName: "zoom-out"; tip: qsTr("Zoom out"); onClicked: scriptGraph.zoomOut() }
-                IconButton { iconName: "maximize"; tip: qsTr("Standard view"); onClicked: scriptGraph.resetView() }
+                IconButton { iconName: "zoom-in"; tip: qsTr("Zoom in"); onClicked: pane.eachGraph(g => g.zoomIn()) }
+                IconButton { iconName: "zoom-out"; tip: qsTr("Zoom out"); onClicked: pane.eachGraph(g => g.zoomOut()) }
+                IconButton {
+                    iconName: "maximize"
+                    tip: qsTr("Standard view")
+                    onClicked: pane.eachGraph(g => g.resetView())
+                }
                 IconButton {
                     objectName: "copyToGraph"
                     iconName: "chart-line"
@@ -280,104 +300,50 @@ legend()
                 }
             }
 
+            // sgtitle: over all the axes.
             Label {
-                objectName: "figureTitle"
+                objectName: "figureSuperTitle"
                 Layout.fillWidth: true
                 Layout.leftMargin: 8
                 Layout.rightMargin: 8
                 visible: text !== ""
                 text: pane.figure.title
-                font.pointSize: pane.uiFont.pointSize + 1
+                font.pointSize: pane.uiFont.pointSize + 2
                 font.bold: true
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
             }
 
-            // Which line is which series, once the script asked for a
-            // legend; what is wrong with a curve shows anyway. calc.plot's
-            // curves have their expressions shown, as they always had.
-            Flow {
-                objectName: "figureLegend"
-                Layout.fillWidth: true
-                Layout.leftMargin: 8
-                Layout.rightMargin: 8
-                spacing: 12
-
-                Repeater {
-                    model: pane.entries
-                    delegate: Row {
-                        id: legendItem
-                        required property var modelData
-                        visible: modelData.error !== ""
-                                 || (pane.figure.legend ? modelData.inLegend : !pane.figure.fitted)
-                        spacing: 5
-                        SeriesSwatch {
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: legendItem.modelData.color
-                            lineStyle: legendItem.modelData.lineStyle
-                            lineWidth: legendItem.modelData.lineWidth
-                            marker: legendItem.modelData.marker
-                            markerSize: legendItem.modelData.markerSize
-                            markerEdge: legendItem.modelData.markerEdge
-                            markerFace: legendItem.modelData.markerFace
-                            background: Theme.graphBackground
-                            fallback: Theme.graphAxis
-                        }
-                        Label {
-                            text: legendItem.modelData.error !== ""
-                                  ? `${legendItem.modelData.label}: ${legendItem.modelData.error}`
-                                  : legendItem.modelData.label
-                            font: legendItem.modelData.isData ? pane.uiFont : pane.monoFont
-                            color: legendItem.modelData.error !== "" ? Theme.error : Theme.expression
-                        }
-                    }
-                }
-            }
-
-            RowLayout {
+            // The axes where subplot put them, in rows and columns.
+            Item {
+                id: axesArea
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 2
 
-                // The y label, read upwards.
-                Item {
-                    visible: pane.figure.yLabel !== ""
-                    Layout.fillHeight: true
-                    implicitWidth: yLabel.implicitHeight + 4
-                    Label {
-                        id: yLabel
-                        objectName: "figureYLabel"
-                        anchors.centerIn: parent
-                        rotation: -90
-                        text: pane.figure.yLabel
-                        color: Theme.graphAxis
+                Repeater {
+                    id: axesRepeater
+                    model: pane.figure.axes
+                    delegate: AxesView {
+                        required property int index
+                        required property var modelData
+                        axes: modelData
+                        calculator: pane.calculator
+                        uiFont: pane.uiFont
+                        monoFont: pane.monoFont
+                        x: axes.cell.x * axesArea.width + (axes.cell.x > 0 ? 4 : 0)
+                        y: axes.cell.y * axesArea.height + (axes.cell.y > 0 ? 4 : 0)
+                        width: axes.cell.width * axesArea.width - (axes.cell.x > 0 ? 4 : 0)
+                        height: axes.cell.height * axesArea.height - (axes.cell.y > 0 ? 4 : 0)
+                    }
+                    onItemAdded: (index, item) => {
+                        if (index === 0)
+                            pane.graph = (item as AxesView).graph
+                    }
+                    onItemRemoved: (index, item) => {
+                        if (pane.graph === (item as AxesView).graph)
+                            pane.graph = count > 0 ? (itemAt(0) as AxesView)?.graph ?? null : null
                     }
                 }
-
-                GraphView {
-                    id: scriptGraph
-                    objectName: "scriptGraph"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    calculator: pane.calculator
-                    figure: pane.figure
-                    seriesColors: Theme.curves
-                    showGrid: pane.figure.grid < 0 ? AppSettings.graph.showGrid : pane.figure.grid === 1
-                    backgroundColor: Theme.graphBackground
-                    gridColor: Theme.graphGrid
-                    axisColor: Theme.graphAxis
-                    textColor: Theme.graphAxis
-                    font: pane.uiFont
-                }
-            }
-
-            Label {
-                objectName: "figureXLabel"
-                Layout.fillWidth: true
-                visible: text !== ""
-                text: pane.figure.xLabel
-                color: Theme.graphAxis
-                horizontalAlignment: Text.AlignHCenter
             }
         }
 

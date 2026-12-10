@@ -1,6 +1,13 @@
 #include "Figure.h"
 
+#include "Colormap.h"
+
 #include <QColor>
+#include <QRectF>
+
+#include <algorithm>
+#include <functional>
+#include <numbers>
 
 #include <cmath>
 #include <optional>
@@ -197,7 +204,7 @@ std::optional<LineSpec> lineSpec(const QString &text)
     return spec;
 }
 
-void apply(Figure::Series &series, const LineSpec &spec)
+void apply(Axes::Series &series, const LineSpec &spec)
 {
     if (!spec.color.isEmpty())
         series.color = spec.color;
@@ -208,7 +215,7 @@ void apply(Figure::Series &series, const LineSpec &spec)
 }
 
 // A name-value pair, as plot(..., "LineWidth", 2) has them.
-QString apply(Figure::Series &series, const QString &name, const QVariant &value)
+QString apply(Axes::Series &series, const QString &name, const QVariant &value)
 {
     const QString option = name.toLower();
     auto positive = [&](double *target) {
@@ -247,6 +254,24 @@ QString apply(Figure::Series &series, const QString &name, const QVariant &value
         (option == u"markeredgecolor" ? series.markerEdge : series.markerFace) = color;
     } else if (option == u"displayname") {
         series.label = value.toString();
+    } else if (option == u"facecolor") {
+        const auto color = colorOf(value);
+        if (!color)
+            return u"%1 is not a color"_s.arg(value.toString());
+        series.color = *color;
+    } else if (option == u"edgecolor") {
+        if (isText(value) && value.toString().toLower() == u"none") {
+            series.edgeColor = u"none"_s;
+        } else {
+            const auto color = colorOf(value);
+            if (!color)
+                return u"%1 is not a color"_s.arg(value.toString());
+            series.edgeColor = *color;
+        }
+    } else if (option == u"facealpha") {
+        if (!isNumber(value) || !(value.toDouble() >= 0 && value.toDouble() <= 1))
+            return u"%1 needs a number from 0 to 1"_s.arg(name);
+        series.faceAlpha = value.toDouble();
     } else {
         return u"%1 is not a line spec or an option"_s.arg(name);
     }
@@ -255,7 +280,7 @@ QString apply(Figure::Series &series, const QString &name, const QVariant &value
 
 // The rest of the arguments from `start`: name-value pairs for every
 // series of the call.
-QString applyOptions(QList<Figure::Series> &series, const QVariantList &args, qsizetype start)
+QString applyOptions(QList<Axes::Series> &series, const QVariantList &args, qsizetype start)
 {
     for (qsizetype i = start; i < args.size(); i += 2) {
         if (!isText(args[i]))
@@ -263,7 +288,8 @@ QString applyOptions(QList<Figure::Series> &series, const QVariantList &args, qs
         if (i + 1 >= args.size()) {
             static const QStringList options{u"color"_s, u"linestyle"_s, u"linewidth"_s, u"marker"_s,
                                              u"markersize"_s, u"markeredgecolor"_s,
-                                             u"markerfacecolor"_s, u"displayname"_s};
+                                             u"markerfacecolor"_s, u"displayname"_s, u"facecolor"_s,
+                                             u"edgecolor"_s, u"facealpha"_s};
             const QString name = args[i].toString();
             if (options.contains(name.toLower()))
                 return u"%1 needs a value"_s.arg(name);
@@ -271,7 +297,7 @@ QString applyOptions(QList<Figure::Series> &series, const QVariantList &args, qs
                 return u"The line spec %1 goes right after its data"_s.arg(name);
             return u"%1 is not a line spec or an option"_s.arg(name);
         }
-        for (Figure::Series &one : series) {
+        for (Axes::Series &one : series) {
             const QString error = apply(one, args[i].toString(), args[i + 1]);
             if (!error.isEmpty())
                 return error;
@@ -282,16 +308,23 @@ QString applyOptions(QList<Figure::Series> &series, const QVariantList &args, qs
 
 // x and y as plot takes them: vectors of the same length, a matrix of y
 // rows sharing x, or matrices row by row. No x: 1, 2, 3 ...
-QString pairUp(const QVariant *x, const QVariant &y, QList<QList<QPointF>> *lines)
+// Where x goes when only y is given: 1, 2, 3 ...
+double counting(qsizetype i, qsizetype)
+{
+    return double(i + 1);
+}
+
+QString pairUp(const QVariant *x, const QVariant &y, QList<QList<QPointF>> *lines,
+               const std::function<double(qsizetype, qsizetype)> &defaultX = counting)
 {
     const auto ys = rows(y);
     if (!ys)
-        return u"plot needs numbers or arrays of them"_s;
+        return u"Expected numbers or arrays of them"_s;
     QList<QList<double>> xs;
     if (x) {
         const auto parsed = rows(*x);
         if (!parsed)
-            return u"plot needs numbers or arrays of them"_s;
+            return u"Expected numbers or arrays of them"_s;
         xs = *parsed;
         if (xs.size() != 1 && xs.size() != ys->size())
             return u"x has %1 rows and y %2"_s.arg(xs.size()).arg(ys->size());
@@ -302,7 +335,7 @@ QString pairUp(const QVariant *x, const QVariant &y, QList<QList<QPointF>> *line
         points.reserve(row.size());
         if (!x) {
             for (qsizetype i = 0; i < row.size(); ++i)
-                points.append({double(i + 1), row[i]});
+                points.append({defaultX(i, row.size()), row[i]});
         } else {
             const QList<double> &xrow = xs.size() == 1 ? xs[0] : xs[r];
             if (xrow.size() != row.size())
@@ -315,6 +348,46 @@ QString pairUp(const QVariant *x, const QVariant &y, QList<QList<QPointF>> *line
     return {};
 }
 
+// The name-value pairs from `start` that a command handles itself, by
+// lower-case name, and the rest for every series.
+QString splitOptions(const QVariantList &args, qsizetype start, const QStringList &own, QVariantMap *taken,
+                     QVariantList *rest)
+{
+    for (qsizetype i = start; i < args.size(); i += 2) {
+        if (isText(args[i]) && own.contains(args[i].toString().toLower())) {
+            if (i + 1 >= args.size())
+                return u"%1 needs a value"_s.arg(args[i].toString());
+            taken->insert(args[i].toString().toLower(), args[i + 1]);
+            continue;
+        }
+        rest->append(args[i]);
+        if (i + 1 < args.size())
+            rest->append(args[i + 1]);
+    }
+    return {};
+}
+
+// The step nearest `rough` that is 1, 2 or 5 times a power of ten.
+double niceWidth(double rough)
+{
+    if (!(rough > 0) || !std::isfinite(rough))
+        return 1;
+    const double power = std::pow(10.0, std::floor(std::log10(rough)));
+    const double normalized = rough / power;
+    if (normalized < 1.5)
+        return power;
+    if (normalized < 3.5)
+        return 2 * power;
+    if (normalized < 7.5)
+        return 5 * power;
+    return 10 * power;
+}
+
+bool isWholeNumber(const QVariant &value)
+{
+    return isNumber(value) && std::isfinite(value.toDouble()) && value.toDouble() == std::floor(value.toDouble());
+}
+
 } // namespace
 
 Figure::Figure(QObject *parent)
@@ -322,113 +395,53 @@ Figure::Figure(QObject *parent)
 {
 }
 
-QVariantList Figure::entries() const
+Axes *Figure::current()
 {
-    QVariantList list;
-    for (int i = 0; i < m_series.size(); ++i) {
-        const Series &s = m_series[i];
-        list.append(QVariantMap{
-            {u"label"_s, labelOf(i)},
-            {u"expression"_s, s.expression},
-            {u"isData"_s, s.isData},
-            {u"color"_s, s.color},
-            {u"lineStyle"_s, s.lineStyle},
-            {u"lineWidth"_s, s.lineWidth},
-            {u"marker"_s, s.marker},
-            {u"markerSize"_s, s.markerSize},
-            {u"markerEdge"_s, s.markerEdge},
-            {u"markerFace"_s, s.markerFace},
-            {u"inLegend"_s, s.inLegend},
-        });
+    if (!m_current) {
+        m_current = new Axes(QRectF(0, 0, 1, 1), this);
+        m_current->setColormap(m_colormap);
+        m_axes.append(m_current);
+        emit changed();
     }
-    return list;
-}
-
-QString Figure::labelOf(int index) const
-{
-    const Series &s = m_series[index];
-    if (!s.label.isEmpty())
-        return s.label;
-    if (!s.expression.isEmpty())
-        return s.expression;
-    return u"data%1"_s.arg(index + 1);
-}
-
-QVariantList Figure::limitList() const
-{
-    QVariantList list;
-    for (double limit : m_limits)
-        list.append(limit);
-    return list;
-}
-
-bool Figure::fitted() const
-{
-    if (m_xLog || m_yLog || m_equal || m_tight)
-        return true;
-    for (double limit : m_limits) {
-        if (!std::isnan(limit))
-            return true;
-    }
-    for (const Series &s : m_series) {
-        if (s.fitted)
-            return true;
-    }
-    return false;
-}
-
-void Figure::resetAxes()
-{
-    m_series.clear();
-    m_title.clear();
-    m_xLabel.clear();
-    m_yLabel.clear();
-    m_legend = false;
-    m_grid = -1;
-    m_xLog = false;
-    m_yLog = false;
-    m_limits = {Auto, Auto, Auto, Auto};
-    m_equal = false;
-    m_tight = false;
-}
-
-void Figure::replace()
-{
-    if (!m_hold)
-        resetAxes();
+    return m_current;
 }
 
 void Figure::clear()
 {
-    resetAxes();
-    m_hold = false;
+    const QList<Axes *> axes = m_axes;
+    m_axes.clear();
+    m_current = nullptr;
+    m_title.clear();
+    m_colormap = u"viridis"_s;
     emit changed();
+    // The graphs showing them go first.
+    for (Axes *one : axes)
+        one->deleteLater();
 }
 
-QString Figure::add(QList<Series> added, const QString &kind)
+void Figure::addCurve(const QString &expression, const QString &color)
 {
-    replace();
-    if (kind == u"semilogx" || kind == u"loglog")
-        m_xLog = true;
-    if (kind == u"semilogy" || kind == u"loglog")
-        m_yLog = true;
-    m_series.append(added);
-    emit changed();
-    return {};
+    current()->addCurve(expression, color);
 }
 
 QString Figure::plot(const QVariantList &args, const QString &kind)
 {
-    QList<Series> added;
+    const bool polar = kind == u"polar";
+    // polarplot(rho) goes once around.
+    const auto defaultX = polar ? std::function<double(qsizetype, qsizetype)>([](qsizetype i, qsizetype n) {
+        return n > 1 ? 2 * std::numbers::pi * double(i) / double(n - 1) : 0.0;
+    })
+                                : std::function<double(qsizetype, qsizetype)>(counting);
+    QList<Axes::Series> added;
     qsizetype i = 0;
     while (i < args.size() && isData(args[i])) {
         const QVariant first = args[i++];
         QList<QList<QPointF>> lines;
         QString error;
         if (i < args.size() && isData(args[i]))
-            error = pairUp(&first, args[i++], &lines);
+            error = pairUp(&first, args[i++], &lines, defaultX);
         else
-            error = pairUp(nullptr, first, &lines);
+            error = pairUp(nullptr, first, &lines, defaultX);
         if (!error.isEmpty())
             return error;
         std::optional<LineSpec> spec;
@@ -437,20 +450,28 @@ QString Figure::plot(const QVariantList &args, const QString &kind)
             if (spec)
                 ++i;
         }
-        for (const QList<QPointF> &points : std::as_const(lines)) {
-            Series series;
+        for (QList<QPointF> points : std::as_const(lines)) {
+            Axes::Series series;
+            if (polar) {
+                // Angle and radius, kept as where they land.
+                for (QPointF &p : points)
+                    p = QPointF(p.y() * std::cos(p.x()), p.y() * std::sin(p.x()));
+            }
             series.points = points;
             series.isData = true;
+            if (kind == u"stairs")
+                series.kind = Axes::Kind::Stairs;
             if (spec)
                 apply(series, *spec);
             added.append(series);
         }
     }
     if (added.isEmpty())
-        return u"plot needs data, such as plot(x, y)"_s;
+        return u"%1 needs data, such as %1(x, y)"_s.arg(kind.isEmpty() ? u"plot"_s : kind == u"polar" ? u"polarplot"_s : kind);
     if (const QString error = applyOptions(added, args, i); !error.isEmpty())
         return error;
-    return add(added, kind);
+    return current()->add(added, polar, kind == u"semilogx" || kind == u"loglog",
+                          kind == u"semilogy" || kind == u"loglog");
 }
 
 QString Figure::fplot(const QJSValue &args)
@@ -472,8 +493,8 @@ QString Figure::fplot(const QJSValue &args)
             return u"fplot needs an expression in x or a function"_s;
     }
     int i = 1;
-    double from = Auto;
-    double to = Auto;
+    double from = Axes::Auto;
+    double to = Axes::Auto;
     if (i < length && args.property(i).isArray()) {
         const auto interval = vector(args.property(i).toVariant());
         if (!interval || interval->size() != 2 || !((*interval)[0] < (*interval)[1]))
@@ -492,9 +513,9 @@ QString Figure::fplot(const QJSValue &args)
     for (int k = i; k < length; ++k)
         options.append(args.property(k).toVariant());
 
-    QList<Series> added;
+    QList<Axes::Series> added;
     for (QJSValue function : functions) {
-        Series series;
+        Axes::Series series;
         if (function.isString()) {
             series.expression = function.toString().trimmed();
             series.from = from;
@@ -524,45 +545,584 @@ QString Figure::fplot(const QJSValue &args)
     }
     if (const QString error = applyOptions(added, options, 0); !error.isEmpty())
         return error;
-    return add(added, {});
+    return current()->add(added, false);
+}
+
+QString Figure::scatter(const QVariantList &args)
+{
+    if (args.size() < 2 || !isData(args[0]) || !isData(args[1]))
+        return u"scatter needs x and y, such as scatter(x, y)"_s;
+    const auto x = vector(args[0]);
+    const auto y = vector(args[1]);
+    if (!x || !y)
+        return u"Expected numbers or arrays of them"_s;
+    if (x->size() != y->size())
+        return u"x has %1 values and y %2"_s.arg(x->size()).arg(y->size());
+    const qsizetype n = x->size();
+    Axes::Series series;
+    series.kind = Axes::Kind::Scatter;
+    series.isData = true;
+    series.lineStyle = u"none"_s;
+    series.marker = u"o"_s;
+    for (qsizetype k = 0; k < n; ++k)
+        series.points.append({(*x)[k], (*y)[k]});
+
+    qsizetype i = 2;
+    // Sizes: areas in square points, as MATLAB has them; [] for the default.
+    if (i < args.size() && isData(args[i])) {
+        const auto sizes = vector(args[i]);
+        if (!sizes || (sizes->size() != 1 && sizes->size() != n && !sizes->isEmpty()))
+            return u"scatter's sizes are one number or one per point"_s;
+        for (double size : *sizes) {
+            if (!(size > 0))
+                return u"scatter's sizes are areas above 0"_s;
+        }
+        if (sizes->size() == 1) {
+            series.markerSize = std::sqrt(sizes->first());
+        } else {
+            for (double size : *sizes)
+                series.sizes.append(std::sqrt(size));
+        }
+        ++i;
+    }
+    // Colors: one, or a value per point for the colormap.
+    if (i < args.size()) {
+        const QVariant &c = args[i];
+        if (isList(c)) {
+            // Three numbers from 0 to 1 are a color, as in MATLAB.
+            const auto values = vector(c);
+            const auto rgb = colorOf(c);
+            if (rgb) {
+                series.color = *rgb;
+            } else if (values && values->size() == n) {
+                series.colorValues = *values;
+            } else if (!(values && values->isEmpty())) {
+                return u"scatter's colors are one color or a value per point"_s;
+            }
+            ++i;
+        } else if (isText(c) && c.toString().toLower() != u"filled" && !markerOf(c.toString())
+                   && colorOf(c)) {
+            series.color = *colorOf(c);
+            ++i;
+        }
+    }
+    bool filled = false;
+    while (i < args.size() && isText(args[i])) {
+        const QString text = args[i].toString();
+        if (text.toLower() == u"filled") {
+            filled = true;
+        } else if (const auto spec = lineSpec(text); spec && spec->marker.size() + spec->color.size() > 0
+                                                          && (spec->lineStyle.isEmpty() || spec->lineStyle == u"none")) {
+            if (!spec->marker.isEmpty())
+                series.marker = spec->marker;
+            if (!spec->color.isEmpty())
+                series.color = spec->color;
+        } else {
+            break;
+        }
+        ++i;
+    }
+    QList<Axes::Series> added{series};
+    if (const QString error = applyOptions(added, args, i); !error.isEmpty())
+        return error;
+    if (filled && added[0].markerFace == u"none")
+        added[0].markerFace = u"fill"_s;
+    return current()->add(added, false);
+}
+
+QString Figure::bar(const QVariantList &args, bool horizontal)
+{
+    const QString name = horizontal ? u"barh"_s : u"bar"_s;
+    if (args.isEmpty() || !isData(args[0]))
+        return u"%1 needs data, such as %1(y)"_s.arg(name);
+    qsizetype i = 1;
+    const QVariant *xArg = nullptr;
+    QVariant yArg = args[0];
+    if (i < args.size() && isList(args[i])) {
+        xArg = &args[0];
+        yArg = args[i++];
+    }
+    double width = 0.8;
+    if (i < args.size() && isNumber(args[i]))
+        width = args[i++].toDouble();
+    bool stacked = false;
+    QString color;
+    while (i < args.size() && isText(args[i])) {
+        const QString text = args[i].toString().toLower();
+        if (text == u"grouped") {
+            stacked = false;
+        } else if (text == u"stacked") {
+            stacked = true;
+        } else if (const auto spec = lineSpec(args[i].toString());
+                   spec && !spec->color.isEmpty() && spec->marker.isEmpty() && spec->lineStyle.isEmpty()) {
+            color = spec->color;
+        } else {
+            break;
+        }
+        ++i;
+    }
+    QVariantMap own;
+    QVariantList rest;
+    if (const QString error = splitOptions(args, i, {u"barwidth"_s, u"basevalue"_s}, &own, &rest); !error.isEmpty())
+        return error;
+    if (own.contains(u"barwidth"_s))
+        width = own.value(u"barwidth"_s).toDouble();
+    if (!(width > 0 && width <= 1))
+        return u"The bars' width is above 0 and at most 1"_s;
+    const double base = own.value(u"basevalue"_s, 0.0).toDouble();
+
+    // Rows of y are groups, at one x each; columns series. A vector is one series.
+    QList<QList<double>> groups;
+    if (isMatrix(yArg)) {
+        const auto parsed = rows(yArg);
+        if (!parsed)
+            return u"Expected numbers or arrays of them"_s;
+        groups = *parsed;
+    } else {
+        const auto values = vector(yArg);
+        if (!values)
+            return u"Expected numbers or arrays of them"_s;
+        for (double v : *values)
+            groups.append(QList<double>{v});
+    }
+    if (groups.isEmpty())
+        return u"%1 needs data, such as %1(y)"_s.arg(name);
+    const qsizetype seriesCount = groups.first().size();
+    for (const QList<double> &group : std::as_const(groups)) {
+        if (group.size() != seriesCount)
+            return u"Every row of y needs as many values"_s;
+    }
+    QList<double> xs;
+    if (xArg) {
+        const auto parsed = vector(*xArg);
+        if (!parsed)
+            return u"Expected numbers or arrays of them"_s;
+        xs = *parsed;
+        if (xs.size() != groups.size())
+            return u"x has %1 values and y %2 rows"_s.arg(xs.size()).arg(groups.size());
+    } else {
+        for (qsizetype g = 0; g < groups.size(); ++g)
+            xs.append(double(g + 1));
+    }
+    QList<double> sorted = xs;
+    std::sort(sorted.begin(), sorted.end());
+    double spacing = 1;
+    for (qsizetype k = 1; k < sorted.size(); ++k) {
+        const double gap = sorted[k] - sorted[k - 1];
+        if (!(gap > 0))
+            return u"The bars' x values must differ"_s;
+        spacing = k == 1 ? gap : std::min(spacing, gap);
+    }
+
+    const double groupWidth = width * spacing;
+    const double slot = stacked ? groupWidth : groupWidth / double(seriesCount);
+    QList<double> above(groups.size(), base);
+    QList<double> below(groups.size(), base);
+    QList<Axes::Series> added;
+    for (qsizetype s = 0; s < seriesCount; ++s) {
+        Axes::Series series;
+        series.kind = Axes::Kind::Bar;
+        series.isData = true;
+        series.color = color;
+        const double offset = stacked ? 0 : -groupWidth / 2 + slot * (double(s) + 0.5);
+        for (qsizetype g = 0; g < groups.size(); ++g) {
+            const double value = groups[g][s];
+            const double at = xs[g] + offset;
+            double from = base;
+            double to = value;
+            if (stacked && std::isfinite(value)) {
+                double &stack = value >= 0 ? above[g] : below[g];
+                from = stack;
+                to = stack + value - base;
+                stack = to;
+            }
+            series.points.append(horizontal ? QPointF(to, at) : QPointF(at, to));
+            if (!std::isfinite(value))
+                continue;
+            const QRectF bar = horizontal ? QRectF(QPointF(from, at - slot / 2), QPointF(to, at + slot / 2))
+                                          : QRectF(QPointF(at - slot / 2, from), QPointF(at + slot / 2, to));
+            series.bars.append(bar.normalized());
+        }
+        added.append(series);
+    }
+    if (const QString error = applyOptions(added, rest, 0); !error.isEmpty())
+        return error;
+    return current()->add(added, false);
+}
+
+QVariantMap Figure::histogram(const QVariantList &args)
+{
+    auto failure = [](const QString &error) { return QVariantMap{{u"error"_s, error}}; };
+    if (args.isEmpty() || !isData(args[0]))
+        return failure(u"histogram needs data, such as histogram(values)"_s);
+    const auto raw = vector(args[0]);
+    if (!raw)
+        return failure(u"Expected numbers or arrays of them"_s);
+    QList<double> values;
+    for (double v : *raw) {
+        if (std::isfinite(v))
+            values.append(v);
+    }
+    qsizetype i = 1;
+    QVariantMap own;
+    if (i < args.size() && isNumber(args[i]))
+        own.insert(u"numbins"_s, args[i++]);
+    else if (i < args.size() && isList(args[i]))
+        own.insert(u"binedges"_s, args[i++]);
+    QVariantList rest;
+    if (const QString error = splitOptions(args, i,
+                                           {u"numbins"_s, u"binedges"_s, u"binwidth"_s, u"binlimits"_s,
+                                            u"normalization"_s},
+                                           &own, &rest);
+        !error.isEmpty()) {
+        return failure(error);
+    }
+
+    QList<double> edges;
+    if (own.contains(u"binedges"_s)) {
+        const auto given = vector(own.value(u"binedges"_s));
+        if (!given || given->size() < 2)
+            return failure(u"The bin edges are at least two numbers"_s);
+        for (qsizetype k = 1; k < given->size(); ++k) {
+            if (!((*given)[k] > (*given)[k - 1]))
+                return failure(u"The bin edges must rise"_s);
+        }
+        edges = *given;
+    } else {
+        double lo = 0;
+        double hi = 0;
+        if (own.contains(u"binlimits"_s)) {
+            const auto limits = vector(own.value(u"binlimits"_s));
+            if (!limits || limits->size() != 2 || !((*limits)[0] < (*limits)[1]))
+                return failure(u"BinLimits is [min, max] with min < max"_s);
+            lo = (*limits)[0];
+            hi = (*limits)[1];
+        } else if (!values.isEmpty()) {
+            const auto [min, max] = std::minmax_element(values.cbegin(), values.cend());
+            lo = *min;
+            hi = *max;
+        }
+        if (own.contains(u"numbins"_s)) {
+            const QVariant count = own.value(u"numbins"_s);
+            if (!isWholeNumber(count) || count.toDouble() < 1 || count.toDouble() > 10000)
+                return failure(u"The number of bins is a whole number from 1 to 10000"_s);
+            const int bins = count.toInt();
+            if (lo == hi) {
+                lo -= 0.5;
+                hi += 0.5;
+            }
+            for (int k = 0; k <= bins; ++k)
+                edges.append(k == bins ? hi : lo + (hi - lo) * k / bins);
+        } else {
+            double binWidth = 0;
+            if (own.contains(u"binwidth"_s)) {
+                binWidth = own.value(u"binwidth"_s).toDouble();
+                if (!(binWidth > 0))
+                    return failure(u"BinWidth needs a positive number"_s);
+            } else if (lo == hi) {
+                binWidth = 1;
+            } else if (std::all_of(values.cbegin(), values.cend(), [](double v) { return v == std::floor(v); })
+                       && hi - lo <= 50) {
+                // Whole numbers, not many: a bin for each, centered on
+                // it, as MATLAB has them.
+                for (double edge = lo - 0.5; edge <= hi + 0.5 + 1e-9; edge += 1)
+                    edges.append(edge);
+            } else {
+                // Scott's rule, rounded to 1, 2 or 5 times a power of ten.
+                double mean = 0;
+                for (double v : std::as_const(values))
+                    mean += v;
+                mean /= double(values.size());
+                double variance = 0;
+                for (double v : std::as_const(values))
+                    variance += (v - mean) * (v - mean);
+                const double sigma = values.size() > 1 ? std::sqrt(variance / double(values.size() - 1)) : 0;
+                binWidth = sigma > 0 ? 3.5 * sigma * std::pow(double(values.size()), -1.0 / 3) : (hi - lo) / 10;
+                binWidth = niceWidth(binWidth);
+            }
+            if (edges.isEmpty()) {
+                if (lo == hi) {
+                    lo -= binWidth / 2;
+                    hi += binWidth / 2;
+                }
+                const double start = std::floor(lo / binWidth) * binWidth;
+                const double count = std::max(1.0, std::ceil((hi - start) / binWidth - 1e-9));
+                if (count > 10000)
+                    return failure(u"That would make more than 10000 bins"_s);
+                for (int k = 0; k <= int(count); ++k)
+                    edges.append(start + binWidth * k);
+            }
+        }
+    }
+
+    const qsizetype bins = edges.size() - 1;
+    QList<double> counts(bins, 0);
+    for (double v : std::as_const(values)) {
+        if (v < edges.first() || v > edges.last())
+            continue;
+        qsizetype k = std::upper_bound(edges.cbegin(), edges.cend(), v) - edges.cbegin() - 1;
+        // The last bin holds its right edge too.
+        counts[std::min(k, bins - 1)] += 1;
+    }
+    const QString normalization = own.value(u"normalization"_s, u"count"_s).toString().toLower();
+    const double total = double(values.size());
+    QList<double> heights = counts;
+    double running = 0;
+    for (qsizetype k = 0; k < bins; ++k) {
+        const double w = edges[k + 1] - edges[k];
+        running += counts[k];
+        if (normalization == u"count")
+            heights[k] = counts[k];
+        else if (normalization == u"probability")
+            heights[k] = total > 0 ? counts[k] / total : 0;
+        else if (normalization == u"countdensity")
+            heights[k] = counts[k] / w;
+        else if (normalization == u"pdf")
+            heights[k] = total > 0 ? counts[k] / (total * w) : 0;
+        else if (normalization == u"cumcount")
+            heights[k] = running;
+        else if (normalization == u"cdf")
+            heights[k] = total > 0 ? running / total : 0;
+        else
+            return failure(u"Normalization is count, probability, countdensity, pdf, cumcount or cdf, not %1"_s
+                               .arg(normalization));
+    }
+
+    Axes::Series series;
+    series.kind = Axes::Kind::Bar;
+    series.isData = true;
+    series.faceAlpha = 0.6;
+    for (qsizetype k = 0; k < bins; ++k) {
+        series.points.append({(edges[k] + edges[k + 1]) / 2, heights[k]});
+        series.bars.append(QRectF(QPointF(edges[k], 0), QPointF(edges[k + 1], heights[k])).normalized());
+    }
+    QList<Axes::Series> added{series};
+    if (const QString error = applyOptions(added, rest, 0); !error.isEmpty())
+        return failure(error);
+    if (const QString error = current()->add(added, false); !error.isEmpty())
+        return failure(error);
+    QVariantList valueList;
+    for (double h : std::as_const(heights))
+        valueList.append(h);
+    QVariantList edgeList;
+    for (double e : std::as_const(edges))
+        edgeList.append(e);
+    return {{u"values"_s, valueList}, {u"edges"_s, edgeList}};
+}
+
+QString Figure::stem(const QVariantList &args)
+{
+    if (args.isEmpty() || !isData(args[0]))
+        return u"stem needs data, such as stem(y)"_s;
+    qsizetype i = 0;
+    const QVariant first = args[i++];
+    QList<QList<QPointF>> lines;
+    QString error;
+    if (i < args.size() && isData(args[i]))
+        error = pairUp(&first, args[i++], &lines);
+    else
+        error = pairUp(nullptr, first, &lines);
+    if (!error.isEmpty())
+        return error;
+    std::optional<LineSpec> spec;
+    bool filled = false;
+    while (i < args.size() && isText(args[i])) {
+        if (args[i].toString().toLower() == u"filled") {
+            filled = true;
+        } else if (!spec && (spec = lineSpec(args[i].toString()))) {
+        } else {
+            break;
+        }
+        ++i;
+    }
+    QVariantMap own;
+    QVariantList rest;
+    if (const QString e = splitOptions(args, i, {u"basevalue"_s}, &own, &rest); !e.isEmpty())
+        return e;
+    QList<Axes::Series> added;
+    for (const QList<QPointF> &points : std::as_const(lines)) {
+        Axes::Series series;
+        series.kind = Axes::Kind::Stem;
+        series.isData = true;
+        series.points = points;
+        series.marker = u"o"_s;
+        series.baseline = own.value(u"basevalue"_s, 0.0).toDouble();
+        if (spec) {
+            apply(series, *spec);
+            // A marker alone in stem's spec keeps the stems.
+            if (series.lineStyle == u"none" && spec->lineStyle == u"none")
+                series.lineStyle = u"-"_s;
+        }
+        added.append(series);
+    }
+    if (const QString e = applyOptions(added, rest, 0); !e.isEmpty())
+        return e;
+    if (filled) {
+        for (Axes::Series &series : added) {
+            if (series.markerFace == u"none")
+                series.markerFace = u"fill"_s;
+        }
+    }
+    return current()->add(added, false);
+}
+
+QString Figure::area(const QVariantList &args)
+{
+    if (args.isEmpty() || !isData(args[0]))
+        return u"area needs data, such as area(y)"_s;
+    qsizetype i = 1;
+    const QVariant *xArg = nullptr;
+    QVariant yArg = args[0];
+    if (i < args.size() && isList(args[i])) {
+        xArg = &args[0];
+        yArg = args[i++];
+    }
+    QVariantMap own;
+    if (i < args.size() && isNumber(args[i]))
+        own.insert(u"basevalue"_s, args[i++]);
+    QVariantList rest;
+    if (const QString e = splitOptions(args, i, {u"basevalue"_s}, &own, &rest); !e.isEmpty())
+        return e;
+    const double base = own.value(u"basevalue"_s, 0.0).toDouble();
+
+    // Rows of y are points, columns series stacked on each other.
+    QList<QList<double>> points;
+    if (isMatrix(yArg)) {
+        const auto parsed = rows(yArg);
+        if (!parsed)
+            return u"Expected numbers or arrays of them"_s;
+        points = *parsed;
+    } else {
+        const auto values = vector(yArg);
+        if (!values)
+            return u"Expected numbers or arrays of them"_s;
+        for (double v : *values)
+            points.append(QList<double>{v});
+    }
+    if (points.isEmpty())
+        return u"area needs data, such as area(y)"_s;
+    const qsizetype seriesCount = points.first().size();
+    for (const QList<double> &row : std::as_const(points)) {
+        if (row.size() != seriesCount)
+            return u"Every row of y needs as many values"_s;
+    }
+    QList<double> xs;
+    if (xArg) {
+        const auto parsed = vector(*xArg);
+        if (!parsed)
+            return u"Expected numbers or arrays of them"_s;
+        xs = *parsed;
+        if (xs.size() != points.size())
+            return u"x has %1 values and y %2 rows"_s.arg(xs.size()).arg(points.size());
+    } else {
+        for (qsizetype k = 0; k < points.size(); ++k)
+            xs.append(double(k + 1));
+    }
+    QList<double> stack(points.size(), base);
+    QList<Axes::Series> added;
+    for (qsizetype s = 0; s < seriesCount; ++s) {
+        Axes::Series series;
+        series.kind = Axes::Kind::Area;
+        series.isData = true;
+        // The first area reaches from the base to its values, each next
+        // one from the top of the last by its values.
+        for (qsizetype k = 0; k < points.size(); ++k) {
+            const double value = points[k][s];
+            const double top = s == 0 ? value : stack[k] + value;
+            series.lower.append(stack[k]);
+            series.points.append({xs[k], top});
+            if (std::isfinite(top))
+                stack[k] = top;
+        }
+        added.append(series);
+    }
+    if (const QString e = applyOptions(added, rest, 0); !e.isEmpty())
+        return e;
+    return current()->add(added, false);
+}
+
+QString Figure::subplot(const QVariantList &args)
+{
+    if (args.size() != 3 || !isWholeNumber(args[0]) || !isWholeNumber(args[1]))
+        return u"subplot takes rows, columns and a position, such as subplot(2, 1, 1)"_s;
+    const int rowCount = args[0].toInt();
+    const int columnCount = args[1].toInt();
+    if (rowCount < 1 || columnCount < 1 || rowCount * columnCount > 100)
+        return u"subplot takes from 1 to 100 cells"_s;
+    const auto positions = vector(args[2]);
+    if (!positions || positions->isEmpty())
+        return u"subplot's position is a number or a list of them"_s;
+    QRectF cell;
+    for (double p : *positions) {
+        if (p != std::floor(p) || p < 1 || p > rowCount * columnCount)
+            return u"subplot's position is from 1 to %1"_s.arg(rowCount * columnCount);
+        const int index = int(p) - 1;
+        const QRectF one(double(index % columnCount) / columnCount, double(index / columnCount) / rowCount,
+                         1.0 / columnCount, 1.0 / rowCount);
+        cell = cell.isNull() ? one : cell.united(one);
+    }
+    auto same = [](const QRectF &a, const QRectF &b) {
+        return std::fabs(a.x() - b.x()) < 1e-9 && std::fabs(a.y() - b.y()) < 1e-9
+               && std::fabs(a.width() - b.width()) < 1e-9 && std::fabs(a.height() - b.height()) < 1e-9;
+    };
+    for (Axes *axes : std::as_const(m_axes)) {
+        if (same(axes->cell(), cell)) {
+            m_current = axes;
+            return {};
+        }
+    }
+    // Axes the new ones would cover go, as in MATLAB.
+    QList<Axes *> covered;
+    for (Axes *axes : std::as_const(m_axes)) {
+        const QRectF overlap = axes->cell().intersected(cell);
+        if (overlap.width() > 1e-9 && overlap.height() > 1e-9)
+            covered.append(axes);
+    }
+    for (Axes *axes : std::as_const(covered)) {
+        m_axes.removeOne(axes);
+        if (m_current == axes)
+            m_current = nullptr;
+    }
+    m_current = new Axes(cell, this);
+    m_current->setColormap(m_colormap);
+    m_axes.append(m_current);
+    emit changed();
+    for (Axes *axes : std::as_const(covered))
+        axes->deleteLater();
+    return {};
 }
 
 QString Figure::setText(const QString &which, const QString &text)
 {
-    if (which == u"title")
+    if (which == u"sgtitle") {
         m_title = text;
-    else if (which == u"xlabel")
-        m_xLabel = text;
-    else if (which == u"ylabel")
-        m_yLabel = text;
-    else
+        emit changed();
+        return {};
+    }
+    if (which != u"title" && which != u"xlabel" && which != u"ylabel")
         return u"There is no %1"_s.arg(which);
-    emit changed();
+    current()->setText(which, text);
     return {};
 }
 
 QString Figure::setLegend(const QVariantList &args)
 {
     if (args.size() == 1 && args[0].typeId() == QMetaType::Bool) {
-        m_legend = args[0].toBool();
-        emit changed();
+        current()->setLegend(args[0].toBool());
         return {};
     }
     if (args.size() == 1 && isText(args[0])) {
         const QString command = args[0].toString().toLower();
         if (command == u"off" || command == u"hide") {
-            m_legend = false;
-            emit changed();
+            current()->setLegend(false);
             return {};
         }
         if (command == u"show" || command == u"on") {
-            m_legend = true;
-            emit changed();
+            current()->setLegend(true);
             return {};
         }
         if (command == u"toggle") {
-            m_legend = !m_legend;
-            emit changed();
+            current()->setLegend(!current()->legend());
             return {};
         }
         if (command == u"boxon" || command == u"boxoff")
@@ -580,15 +1140,10 @@ QString Figure::setLegend(const QVariantList &args)
             return u"legend takes labels, such as legend(\"sin\", \"cos\")"_s;
         labels.append(args[i].toString());
     }
-    if (!labels.isEmpty()) {
-        for (qsizetype i = 0; i < m_series.size(); ++i) {
-            m_series[i].inLegend = i < labels.size();
-            if (i < labels.size())
-                m_series[i].label = labels[i];
-        }
-    }
-    m_legend = true;
-    emit changed();
+    if (labels.isEmpty())
+        current()->setLegend(true);
+    else
+        current()->setLabels(labels);
     return {};
 }
 
@@ -608,14 +1163,13 @@ QString Figure::setGrid(const QVariantList &args)
                 return u"grid takes \"on\" or \"off\""_s;
         }
     }
-    m_grid = grid;
-    emit changed();
+    current()->setGrid(grid);
     return {};
 }
 
 QString Figure::setHold(const QVariantList &args)
 {
-    bool hold = !m_hold;
+    bool hold = !current()->hold();
     if (args.size() > 1)
         return u"hold takes \"on\" or \"off\""_s;
     if (args.size() == 1) {
@@ -631,16 +1185,17 @@ QString Figure::setHold(const QVariantList &args)
                 return u"hold takes \"on\" or \"off\""_s;
         }
     }
-    m_hold = hold;
-    emit changed();
+    current()->setHold(hold);
     return {};
 }
 
 QString Figure::setAxis(const QVariantList &args)
 {
-    QList<double> limits = m_limits;
-    bool equal = m_equal;
-    bool tight = m_tight;
+    Axes *axes = current();
+    QList<double> limits = axes->limits();
+    bool equal = axes->equal();
+    bool tight = axes->tight();
+    const QList<double> automatic{Axes::Auto, Axes::Auto, Axes::Auto, Axes::Auto};
     for (const QVariant &arg : args) {
         if (isList(arg)) {
             const auto values = vector(arg);
@@ -648,7 +1203,7 @@ QString Figure::setAxis(const QVariantList &args)
                 return u"axis takes [xmin, xmax, ymin, ymax]"_s;
             const QList<double> &v = *values;
             for (int k = 0; k < 4; ++k)
-                limits[k] = std::isinf(v[k]) ? Auto : v[k];
+                limits[k] = std::isinf(v[k]) ? Axes::Auto : v[k];
             if ((!std::isnan(limits[0]) && !std::isnan(limits[1]) && !(limits[0] < limits[1]))
                 || (!std::isnan(limits[2]) && !std::isnan(limits[3]) && !(limits[2] < limits[3]))) {
                 return u"axis needs xmin < xmax and ymin < ymax"_s;
@@ -657,10 +1212,10 @@ QString Figure::setAxis(const QVariantList &args)
         }
         const QString option = arg.toString().toLower();
         if (option == u"auto") {
-            limits = {Auto, Auto, Auto, Auto};
+            limits = automatic;
             tight = false;
         } else if (option == u"tight") {
-            limits = {Auto, Auto, Auto, Auto};
+            limits = automatic;
             tight = true;
         } else if (option == u"padded" || option == u"tickaligned") {
             tight = false;
@@ -669,7 +1224,7 @@ QString Figure::setAxis(const QVariantList &args)
         } else if (option == u"image") {
             equal = true;
             tight = true;
-            limits = {Auto, Auto, Auto, Auto};
+            limits = automatic;
         } else if (option == u"normal") {
             equal = false;
         } else {
@@ -677,18 +1232,15 @@ QString Figure::setAxis(const QVariantList &args)
                    "or \"normal\", not %1"_s.arg(arg.toString());
         }
     }
-    m_limits = limits;
-    m_equal = equal;
-    m_tight = tight;
-    emit changed();
+    axes->setView(limits, equal, tight);
     return {};
 }
 
 QString Figure::setLimits(int axis, const QVariant &value)
 {
-    const QString name = axis == 0 ? u"xlim"_s : u"ylim"_s;
-    double low = Auto;
-    double high = Auto;
+    const QString name = axis == 0 ? u"xlim"_s : axis == 1 ? u"ylim"_s : u"rlim"_s;
+    double low = Axes::Auto;
+    double high = Axes::Auto;
     if (isText(value)) {
         if (value.toString().toLower() != u"auto")
             return u"%1 takes [min, max] or \"auto\""_s.arg(name);
@@ -696,23 +1248,34 @@ QString Figure::setLimits(int axis, const QVariant &value)
         const auto values = vector(value);
         if (!values || values->size() != 2)
             return u"%1 takes [min, max] or \"auto\""_s.arg(name);
-        low = std::isinf((*values)[0]) ? Auto : (*values)[0];
-        high = std::isinf((*values)[1]) ? Auto : (*values)[1];
+        low = std::isinf((*values)[0]) ? Axes::Auto : (*values)[0];
+        high = std::isinf((*values)[1]) ? Axes::Auto : (*values)[1];
         if (!std::isnan(low) && !std::isnan(high) && !(low < high))
             return u"%1 needs min < max"_s.arg(name);
     }
-    m_limits[axis * 2] = low;
-    m_limits[axis * 2 + 1] = high;
-    emit changed();
+    Axes *axes = current();
+    if (axis == 2) {
+        // Polar axes here start at the middle.
+        if (!std::isnan(low) && low != 0)
+            return u"rlim starts at 0 here, such as rlim([0, 2])"_s;
+        axes->setRLimit(high);
+        return {};
+    }
+    QList<double> limits = axes->limits();
+    limits[axis * 2] = low;
+    limits[axis * 2 + 1] = high;
+    axes->setView(limits, axes->equal(), axes->tight());
     return {};
 }
 
-void Figure::addCurve(const QString &expression, const QString &color)
+QString Figure::setColormap(const QString &name)
 {
-    Series series;
-    series.expression = expression;
-    series.color = color;
-    series.fitted = false;
-    m_series.append(series);
+    const QString lower = name.trimmed().toLower();
+    if (!Colormap::exists(lower))
+        return u"There is no colormap %1; there are %2"_s.arg(name, Colormap::names().join(u", "_s));
+    m_colormap = lower;
+    for (Axes *axes : std::as_const(m_axes))
+        axes->setColormap(lower);
     emit changed();
+    return {};
 }

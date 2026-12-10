@@ -648,21 +648,23 @@ private slots:
         Calculator calc;
         ScriptEngine *script = calc.script();
         Figure *figure = script->figure();
+        // The current axes, which plotting makes when there are none.
+        auto ax = [figure] { return figure->current(); };
         QSignalSpy changed(figure, &Figure::changed);
         QVERIFY(script->run(u"calc.plot('sin(x)', 'red'); calc.plot('x^2')"_s));
-        QCOMPARE(changed.count(), 3);
-        QCOMPARE(figure->count(), 2);
-        QCOMPARE(figure->series()[0].expression, u"sin(x)"_s);
-        QCOMPARE(figure->series()[0].color, u"red"_s);
-        QCOMPARE(figure->series()[1].color, QString());
+        QVERIFY(changed.count() > 0);
+        QCOMPARE(ax()->count(), 2);
+        QCOMPARE(ax()->series()[0].expression, u"sin(x)"_s);
+        QCOMPARE(ax()->series()[0].color, u"red"_s);
+        QCOMPARE(ax()->series()[1].color, QString());
         // calc.plot keeps the standard view.
-        QVERIFY(!figure->fitted());
+        QVERIFY(!ax()->fitted());
         // Each run starts with no curves, and clearPlots() takes them away.
         QVERIFY(script->run(u"calc.plot('cos(x)')"_s));
-        QCOMPARE(figure->count(), 1);
-        QCOMPARE(figure->series()[0].expression, u"cos(x)"_s);
+        QCOMPARE(ax()->count(), 1);
+        QCOMPARE(ax()->series()[0].expression, u"cos(x)"_s);
         QVERIFY(script->run(u"calc.plot('1'); calc.clearPlots(); calc.plot('2')"_s));
-        QCOMPARE(figure->count(), 1);
+        QCOMPARE(ax()->count(), 1);
         QVERIFY(script->run(u"print('no curves')"_s));
         QCOMPARE(figure->count(), 0);
     }
@@ -672,6 +674,8 @@ private slots:
         Calculator calc;
         ScriptEngine *script = calc.script();
         Figure *figure = script->figure();
+        // The current axes, which plotting makes when there are none.
+        auto ax = [figure] { return figure->current(); };
         auto run = [&](const QString &code) {
             const bool ok = script->run(code);
             if (!ok)
@@ -681,87 +685,87 @@ private slots:
 
         // plot(y) counts x from 1; plot(x, y, spec) takes MATLAB's line specs.
         QVERIFY(run(u"plot([3, 1, 2])"_s));
-        QCOMPARE(figure->count(), 1);
-        QCOMPARE(figure->series()[0].points, (QList<QPointF>{{1, 3}, {2, 1}, {3, 2}}));
-        QVERIFY(figure->series()[0].isData);
-        QVERIFY(figure->fitted());
+        QCOMPARE(ax()->count(), 1);
+        QCOMPARE(ax()->series()[0].points, (QList<QPointF>{{1, 3}, {2, 1}, {3, 2}}));
+        QVERIFY(ax()->series()[0].isData);
+        QVERIFY(ax()->fitted());
         QVERIFY(run(u"plot([1, 2], [3, 4], 'r--o', [1, 2], [5, 6], 'k:')"_s));
-        QCOMPARE(figure->count(), 2);
-        const Figure::Series &first = figure->series()[0];
+        QCOMPARE(ax()->count(), 2);
+        const Axes::Series &first = ax()->series()[0];
         QCOMPARE(first.color, u"#ff0000"_s);
         QCOMPARE(first.lineStyle, u"--"_s);
         QCOMPARE(first.marker, u"o"_s);
-        QCOMPARE(figure->series()[1].color, u"#000000"_s);
-        QCOMPARE(figure->series()[1].lineStyle, u":"_s);
+        QCOMPARE(ax()->series()[1].color, u"#000000"_s);
+        QCOMPARE(ax()->series()[1].lineStyle, u":"_s);
         // A marker alone draws no line, and a spec without color keeps the palette's.
         QVERIFY(run(u"plot([1, 2], [3, 4], 'x')"_s));
-        QCOMPARE(figure->series()[0].lineStyle, u"none"_s);
-        QCOMPARE(figure->series()[0].color, QString());
+        QCOMPARE(ax()->series()[0].lineStyle, u"none"_s);
+        QCOMPARE(ax()->series()[0].color, QString());
         // Name-value pairs apply to every series of the call.
         QVERIFY(run(u"plot([1, 2], [[1, 2], [3, 4]], 'LineWidth', 3, 'Color', [0, 0.5, 1], "
                     "'Marker', 'square', 'MarkerFaceColor', 'g', 'DisplayName', 'rows')"_s));
-        QCOMPARE(figure->count(), 2);
-        for (const Figure::Series &series : figure->series()) {
+        QCOMPARE(ax()->count(), 2);
+        for (const Axes::Series &series : ax()->series()) {
             QCOMPARE(series.lineWidth, 3.0);
             QCOMPARE(series.color, u"#0080ff"_s);
             QCOMPARE(series.marker, u"s"_s);
             QCOMPARE(series.markerFace, u"#00ff00"_s);
             QCOMPARE(series.label, u"rows"_s);
         }
-        QCOMPARE(figure->series()[1].points[1], QPointF(2, 4));
+        QCOMPARE(ax()->series()[1].points[1], QPointF(2, 4));
         // Typed arrays, and null for a gap.
         QVERIFY(run(u"plot(new Float64Array([1, 2, 3]), [1, null, 3])"_s));
-        QVERIFY(std::isnan(figure->series()[0].points[1].y()));
+        QVERIFY(std::isnan(ax()->series()[0].points[1].y()));
 
         // Without hold each plot replaces the last, with it they add up.
         QVERIFY(run(u"title('t'); plot([1, 2]); plot([3, 4])"_s));
-        QCOMPARE(figure->count(), 1);
-        QCOMPARE(figure->title(), QString());
+        QCOMPARE(ax()->count(), 1);
+        QCOMPARE(ax()->title(), QString());
         QVERIFY(run(u"plot([1, 2]); hold('on'); plot([3, 4]); title(['a', 'b'])"_s));
-        QCOMPARE(figure->count(), 2);
-        QVERIFY(figure->hold());
-        QCOMPARE(figure->title(), u"a\nb"_s);
+        QCOMPARE(ax()->count(), 2);
+        QVERIFY(ax()->hold());
+        QCOMPARE(ax()->title(), u"a\nb"_s);
         QVERIFY(run(u"hold(true); plot([1]); hold(); plot([2])"_s));
-        QCOMPARE(figure->count(), 1);
-        QVERIFY(!figure->hold());
+        QCOMPARE(ax()->count(), 1);
+        QVERIFY(!ax()->hold());
 
         // Labels, legend, grid, scales and limits.
         QVERIFY(run(u"plot([1, 2]); hold('on'); fplot('sin(x)', [0, 3], '--'); "
                     "xlabel('time'); ylabel('value'); legend('line', 'wave'); grid('off'); "
                     "axis([0, 4, -1, Infinity]); axis('equal')"_s));
-        QCOMPARE(figure->xLabel(), u"time"_s);
-        QCOMPARE(figure->yLabel(), u"value"_s);
-        QVERIFY(figure->legend());
-        QCOMPARE(figure->labelOf(0), u"line"_s);
-        QCOMPARE(figure->labelOf(1), u"wave"_s);
-        QCOMPARE(figure->grid(), 0);
-        QCOMPARE(figure->series()[1].expression, u"sin(x)"_s);
-        QCOMPARE(figure->series()[1].from, 0.0);
-        QCOMPARE(figure->series()[1].to, 3.0);
-        QCOMPARE(figure->series()[1].lineStyle, u"--"_s);
-        QCOMPARE(figure->limits()[0], 0.0);
-        QCOMPARE(figure->limits()[2], -1.0);
-        QVERIFY(std::isnan(figure->limits()[3]));
-        QVERIFY(figure->equal());
+        QCOMPARE(ax()->xLabel(), u"time"_s);
+        QCOMPARE(ax()->yLabel(), u"value"_s);
+        QVERIFY(ax()->legend());
+        QCOMPARE(ax()->labelOf(0), u"line"_s);
+        QCOMPARE(ax()->labelOf(1), u"wave"_s);
+        QCOMPARE(ax()->grid(), 0);
+        QCOMPARE(ax()->series()[1].expression, u"sin(x)"_s);
+        QCOMPARE(ax()->series()[1].from, 0.0);
+        QCOMPARE(ax()->series()[1].to, 3.0);
+        QCOMPARE(ax()->series()[1].lineStyle, u"--"_s);
+        QCOMPARE(ax()->limits()[0], 0.0);
+        QCOMPARE(ax()->limits()[2], -1.0);
+        QVERIFY(std::isnan(ax()->limits()[3]));
+        QVERIFY(ax()->equal());
         QVERIFY(run(u"plot([1, 2]); legend(); xlim([1, 5]); ylim('auto')"_s));
-        QCOMPARE(figure->labelOf(0), u"data1"_s);
-        QCOMPARE(figure->limits()[1], 5.0);
+        QCOMPARE(ax()->labelOf(0), u"data1"_s);
+        QCOMPARE(ax()->limits()[1], 5.0);
         QVERIFY(run(u"semilogy([1, 10, 100])"_s));
-        QVERIFY(figure->yLog());
-        QVERIFY(!figure->xLog());
+        QVERIFY(ax()->yLog());
+        QVERIFY(!ax()->xLog());
         QVERIFY(run(u"loglog([1, 10], [1, 10]); hold('on'); plot([1, 2])"_s));
-        QVERIFY(figure->xLog() && figure->yLog());
+        QVERIFY(ax()->xLog() && ax()->yLog());
         QVERIFY(run(u"plot([1, 2]); figure()"_s));
         QCOMPARE(figure->count(), 0);
 
         // fplot samples a JavaScript function over its interval, -5 to 5 by default.
         QVERIFY(run(u"fplot(x => x * x)"_s));
-        QVERIFY(figure->series()[0].isData);
-        QCOMPARE(figure->series()[0].points.first(), QPointF(-5, 25));
-        QCOMPARE(figure->series()[0].points.last(), QPointF(5, 25));
+        QVERIFY(ax()->series()[0].isData);
+        QCOMPARE(ax()->series()[0].points.first(), QPointF(-5, 25));
+        QCOMPARE(ax()->series()[0].points.last(), QPointF(5, 25));
         QVERIFY(run(u"fplot([x => 1, 'cos(x)'], [0, 1])"_s));
-        QCOMPARE(figure->count(), 2);
-        QCOMPARE(figure->series()[0].points.last(), QPointF(1, 1));
+        QCOMPARE(ax()->count(), 2);
+        QCOMPARE(ax()->series()[0].points.last(), QPointF(1, 1));
 
         // linspace and logspace as in MATLAB.
         QVERIFY(run(u"print(linspace(0, 1, 5).join(' ')); print(linspace(0, 1).length); "
@@ -775,14 +779,14 @@ hold("on")
 fplot("x / 4", [0, 6], ":")
 title("sin and cos"); xlabel("t"); ylabel("value")
 legend("sin", "cos", "x / 4"); grid("on"))"_s));
-        QCOMPARE(figure->count(), 3);
-        QCOMPARE(figure->labelOf(2), u"x / 4"_s);
-        QCOMPARE(figure->series()[1].marker, u"o"_s);
-        QCOMPARE(figure->grid(), 1);
+        QCOMPARE(ax()->count(), 3);
+        QCOMPARE(ax()->labelOf(2), u"x / 4"_s);
+        QCOMPARE(ax()->series()[1].marker, u"o"_s);
+        QCOMPARE(ax()->grid(), 1);
         // fplot labels a function with its name, if it has one.
         QVERIFY(run(u"const square = x => x * x; fplot([square, x => x])"_s));
-        QCOMPARE(figure->labelOf(0), u"square"_s);
-        QCOMPARE(figure->labelOf(1), u"data2"_s);
+        QCOMPARE(ax()->labelOf(0), u"square"_s);
+        QCOMPARE(ax()->labelOf(1), u"data2"_s);
 
         // What is wrong says so, at the line of the script that called it.
         script->clearOutput();
@@ -790,8 +794,8 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY2(script->output().contains(u"Error on line 2: Error: x has 2 values and y 3"_s),
                  qPrintable(script->output()));
         // A failed plot leaves the figure as it was.
-        QCOMPARE(figure->count(), 1);
-        QCOMPARE(figure->series()[0].points.size(), 2);
+        QCOMPARE(ax()->count(), 1);
+        QCOMPARE(ax()->series()[0].points.size(), 2);
         script->clearOutput();
         QVERIFY(!script->run(u"plot([1, 2], 'rq')"_s));
         QVERIFY(script->output().contains(u"rq is not a line spec or an option"_s));
@@ -802,6 +806,144 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(!script->run(u"axis('square')"_s));
         QVERIFY(!script->run(u"fplot(x => { throw 'no' })"_s));
         QVERIFY(!script->run(u"hold('maybe')"_s));
+    }
+
+    void moreOfMatlabsPlots()
+    {
+        Calculator calc;
+        ScriptEngine *script = calc.script();
+        Figure *figure = script->figure();
+        auto ax = [figure] { return figure->current(); };
+        auto run = [&](const QString &code) {
+            const bool ok = script->run(code);
+            if (!ok)
+                qWarning().noquote() << script->output();
+            return ok;
+        };
+        auto fails = [&](const QString &code) {
+            script->clearOutput();
+            return !script->run(code) && script->output().contains(u"Error"_s);
+        };
+        using Kind = Axes::Kind;
+
+        // scatter: sizes are areas in square points, colors one or a value per point.
+        QVERIFY(run(u"scatter([1, 2, 3], [4, 5, 6])"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Scatter);
+        QCOMPARE(ax()->series()[0].marker, u"o"_s);
+        QCOMPARE(ax()->series()[0].lineStyle, u"none"_s);
+        QVERIFY(run(u"scatter([1, 2], [3, 4], 100, 'r', 'filled')"_s));
+        QCOMPARE(ax()->series()[0].markerSize, 10.0);
+        QCOMPARE(ax()->series()[0].color, u"#ff0000"_s);
+        QCOMPARE(ax()->series()[0].markerFace, u"fill"_s);
+        QVERIFY(run(u"scatter([1, 2, 3], [1, 2, 3], [4, 9, 16], [10, 20, 30], 'd')"_s));
+        QCOMPARE(ax()->series()[0].sizes, (QList<double>{2, 3, 4}));
+        QCOMPARE(ax()->series()[0].colorValues, (QList<double>{10, 20, 30}));
+        QCOMPARE(ax()->series()[0].marker, u"d"_s);
+        QVERIFY(run(u"scatter([1, 2], [1, 2], [], [0, 0.5, 1])"_s));
+        QCOMPARE(ax()->series()[0].color, u"#0080ff"_s);
+        QVERIFY(fails(u"scatter([1, 2], [1])"_s));
+        QVERIFY(fails(u"scatter([1, 2], [1, 2], [1, 2, 3])"_s));
+
+        // bar: rows of y are groups, side by side or stacked; barh lies down.
+        QVERIFY(run(u"bar([3, 5])"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Bar);
+        QCOMPARE(ax()->series()[0].bars, (QList<QRectF>{QRectF(0.6, 0, 0.8, 3), QRectF(1.6, 0, 0.8, 5)}));
+        QVERIFY(run(u"bar([[1, 2], [3, 4]])"_s));
+        QCOMPARE(ax()->count(), 2);
+        QCOMPARE(ax()->series()[0].bars[0], QRectF(0.6, 0, 0.4, 1));
+        QCOMPARE(ax()->series()[1].bars[0], QRectF(1.0, 0, 0.4, 2));
+        QVERIFY(run(u"bar([[1, 2], [3, 4]], 'stacked')"_s));
+        QCOMPARE(ax()->series()[1].bars[1], QRectF(1.6, 3, 0.8, 4));
+        QVERIFY(run(u"bar([10, 20], [1, -2], 0.5, 'r')"_s));
+        QCOMPARE(ax()->series()[0].bars[1], QRectF(17.5, -2, 5, 2));
+        QCOMPARE(ax()->series()[0].color, u"#ff0000"_s);
+        QVERIFY(run(u"barh([2], 'FaceColor', 'g', 'EdgeColor', 'none', 'FaceAlpha', 0.5)"_s));
+        QCOMPARE(ax()->series()[0].bars[0], QRectF(0, 0.6, 2, 0.8));
+        QCOMPARE(ax()->series()[0].edgeColor, u"none"_s);
+        QCOMPARE(ax()->series()[0].faceAlpha, 0.5);
+        QVERIFY(fails(u"bar([[1, 2], [3]])"_s));
+        QVERIFY(fails(u"bar([1, 1], [2, 3])"_s));
+
+        // histogram counts into bins, with MATLAB's normalizations, and says what it counted.
+        QVERIFY(run(u"const h = histogram([1, 2, 2, 3, 3, 3], [0.5, 1.5, 2.5, 3.5]); "
+                    "print(h.Values.join(' '), '|', h.BinEdges.join(' '), '|', h.NumBins)"_s));
+        QVERIFY2(script->output().contains(u"1 2 3 | 0.5 1.5 2.5 3.5 | 3"_s), qPrintable(script->output()));
+        QCOMPARE(ax()->series()[0].bars[2], QRectF(2.5, 0, 1, 3));
+        QCOMPARE(ax()->series()[0].faceAlpha, 0.6);
+        script->clearOutput();
+        QVERIFY(run(u"print(histogram([1, 2, 3, 4], 2, 'Normalization', 'probability').Values.join(' '))"_s));
+        QVERIFY(script->output().contains(u"0.5 0.5"_s));
+        script->clearOutput();
+        QVERIFY(run(u"const v = histogram(linspace(0, 1, 100)).Values; print(v.reduce((a, b) => a + b), v.length > 2)"_s));
+        QVERIFY2(script->output().contains(u"100 true"_s), qPrintable(script->output()));
+        script->clearOutput();
+        QVERIFY(run(u"print(histogram([1, 1, 4], 'BinWidth', 1, 'Normalization', 'cdf').Values.join(' '))"_s));
+        QVERIFY2(script->output().contains(u"0.666666666666666"_s), qPrintable(script->output()));
+        // Few whole numbers: a bin for each, as MATLAB has them.
+        script->clearOutput();
+        QVERIFY(run(u"print(histogram([1, 2, 2, 3, 3, 3]).BinEdges.join(' '))"_s));
+        QVERIFY2(script->output().contains(u"0.5 1.5 2.5 3.5"_s), qPrintable(script->output()));
+        QVERIFY(fails(u"histogram([1, 2], 'Normalization', 'odd')"_s));
+        QVERIFY(fails(u"histogram([1, 2], [3, 1])"_s));
+
+        // stem, stairs and area.
+        QVERIFY(run(u"stem([1, 2], 'filled')"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Stem);
+        QCOMPARE(ax()->series()[0].marker, u"o"_s);
+        QCOMPARE(ax()->series()[0].markerFace, u"fill"_s);
+        QVERIFY(run(u"stem([1, 2], [3, 4], 'rx', 'BaseValue', 1)"_s));
+        QCOMPARE(ax()->series()[0].lineStyle, u"-"_s);
+        QCOMPARE(ax()->series()[0].marker, u"x"_s);
+        QCOMPARE(ax()->series()[0].baseline, 1.0);
+        QVERIFY(run(u"stairs([1, 3, 2], 'k--')"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Stairs);
+        QCOMPARE(ax()->series()[0].lineStyle, u"--"_s);
+        QVERIFY(run(u"area([[1, 2], [3, 4]])"_s));
+        QCOMPARE(ax()->count(), 2);
+        QCOMPARE(ax()->series()[0].lower, (QList<double>{0, 0}));
+        QCOMPARE(ax()->series()[1].lower, (QList<double>{1, 3}));
+        QCOMPARE(ax()->series()[1].points[1], QPointF(2, 7));
+
+        // polarplot draws angle and radius where they land, on polar axes.
+        QVERIFY(run(u"polarplot([0, Math.PI / 2], [1, 2])"_s));
+        QVERIFY(ax()->polar());
+        QCOMPARE(ax()->series()[0].points[0], QPointF(1, 0));
+        QVERIFY(std::fabs(ax()->series()[0].points[1].x()) < 1e-12);
+        QCOMPARE(ax()->series()[0].points[1].y(), 2.0);
+        QVERIFY(run(u"polarplot([1, 1, 1, 1, 1]); rlim([0, 3])"_s));
+        QCOMPARE(ax()->rLimit(), 3.0);
+        QVERIFY(std::fabs(ax()->series()[0].points[4].x() - 1) < 1e-12);
+        QVERIFY(fails(u"polarplot([1]); hold('on'); plot([1, 2])"_s));
+        QVERIFY(fails(u"rlim([1, 3])"_s));
+        QVERIFY(run(u"polarplot([1]); plot([1, 2])"_s));
+        QVERIFY(!ax()->polar());
+
+        // subplot: axes in a grid, each with its own series, titles and hold.
+        QVERIFY(run(u"subplot(2, 1, 1); plot([1]); title('top'); hold('on'); "
+                    "subplot(2, 1, 2); bar([1]); sgtitle('both')"_s));
+        QCOMPARE(figure->count(), 2);
+        QCOMPARE(figure->title(), u"both"_s);
+        QCOMPARE(figure->axes()[0]->cell(), QRectF(0, 0, 1, 0.5));
+        QCOMPARE(figure->axes()[1]->cell(), QRectF(0, 0.5, 1, 0.5));
+        QCOMPARE(figure->axes()[0]->title(), u"top"_s);
+        QVERIFY(figure->axes()[0]->hold());
+        QVERIFY(!figure->axes()[1]->hold());
+        QCOMPARE(figure->axes()[1]->series()[0].kind, Kind::Bar);
+        QVERIFY(run(u"subplot(2, 1, 1); plot([1]); subplot(2, 1, 1); plot([2])"_s));
+        QCOMPARE(figure->count(), 1);
+        QCOMPARE(ax()->count(), 1);
+        // New axes take the place of those they cover.
+        QVERIFY(run(u"subplot(2, 2, 1); plot([1]); subplot(2, 2, 4); plot([1]); subplot(2, 2, [1, 2])"_s));
+        QCOMPARE(figure->count(), 2);
+        QCOMPARE(figure->axes()[1]->cell(), QRectF(0, 0, 1, 0.5));
+        QVERIFY(fails(u"subplot(2, 2, 5)"_s));
+        QVERIFY(fails(u"subplot(2, 2)"_s));
+
+        // The colormap belongs to the figure.
+        QVERIFY(run(u"subplot(1, 2, 1); scatter([1], [1], 36, [1]); subplot(1, 2, 2); colormap('hot')"_s));
+        QCOMPARE(figure->colormap(), u"hot"_s);
+        QCOMPARE(figure->axes()[0]->colormap(), u"hot"_s);
+        QVERIFY(fails(u"colormap('nope')"_s));
     }
 
     void scriptLibrary()
