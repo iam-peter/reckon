@@ -514,7 +514,7 @@ private slots:
         QStringList texts;
         for (const QVariant &item : list)
             texts.append(item.toMap().value(u"text"_s).toString());
-        QCOMPARE(texts, (QStringList{u"sigma"_s, u"sign(x)"_s, u"sin(x)"_s, u"sinh(x)"_s}));
+        QCOMPARE(texts, (QStringList{u"sigma"_s, u"sign(x)"_s, u"sin(x)"_s, u"sinh(x)"_s, u"size(A [, dim])"_s}));
         QCOMPARE(list[2].toMap().value(u"insert"_s).toString(), u"sin("_s);
     }
 
@@ -1245,7 +1245,7 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QCOMPARE(resultAt(calc, 1), u"[4, 16]"_s);
         QCOMPARE(resultAt(calc, 2), u"20"_s);
         QVERIFY(!calc.evaluate(u"v * v"_s));
-        QCOMPARE(errorAt(calc, 5), u"Use .* to multiply vectors element by element"_s);
+        QCOMPARE(errorAt(calc, 5), u"The sizes do not fit, 1×2 times 1×2: use .* to multiply element by element"_s);
         // Sessions keep them, and a variable that goes leaves its value.
         QCOMPARE(calc.setVariable(u"w"_s, u"[0.5, 1]"_s), QString());
         QVERIFY(calc.evaluate(u"w + 1"_s));

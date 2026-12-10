@@ -69,8 +69,9 @@ ApplicationWindow {
         calc.evaluate(expression)
     }
 
-    // The tabs, in order.
-    enum Page { CalculatorPage, GraphPage, ScriptPage }
+    // The tabs, in order; Algebra came last, so saved settings still
+    // point at the tab they did.
+    enum Page { CalculatorPage, GraphPage, ScriptPage, AlgebraPage }
 
     // Names from the side panel, the keypad aside, go into the current
     // tab's input: the expression line, a curve or the script.
@@ -79,6 +80,8 @@ ApplicationWindow {
             graphPane.insert(text)
         else if (pages.currentIndex === Main.ScriptPage)
             scriptPane.insert(text)
+        else if (pages.currentIndex === Main.AlgebraPage)
+            algebraPane.insert(text)
         else
             editor.insert(text)
     }
@@ -92,6 +95,8 @@ ApplicationWindow {
             editor.focusInput()
         else if (pages.currentIndex === Main.ScriptPage)
             scriptPane.focusEditor()
+        else if (pages.currentIndex === Main.AlgebraPage)
+            algebraPane.focusInput()
     }
 
     menuBar: MenuBar {
@@ -155,6 +160,14 @@ ApplicationWindow {
                 checked: pages.currentIndex === Main.ScriptPage
                 ActionGroup.group: pageActions
                 onTriggered: root.showPage(Main.ScriptPage)
+            }
+            Action {
+                text: qsTr("&Algebra")
+                shortcut: "Ctrl+B"
+                checkable: true
+                checked: pages.currentIndex === Main.AlgebraPage
+                ActionGroup.group: pageActions
+                onTriggered: root.showPage(Main.AlgebraPage)
             }
             MenuSeparator {}
             Action {
@@ -279,7 +292,7 @@ ApplicationWindow {
             onEditingFinished: root.focusPage()
         }
 
-        // The three views, one tab each, beside the side panel they share.
+        // The four views, one tab each, beside the side panel they share.
         ColumnLayout {
             SplitView.fillWidth: true
             SplitView.minimumWidth: 300
@@ -297,6 +310,7 @@ ApplicationWindow {
                 TabButton { text: qsTr("Calculator"); focusPolicy: Qt.NoFocus }
                 TabButton { text: qsTr("Graph"); focusPolicy: Qt.NoFocus }
                 TabButton { text: qsTr("Script"); focusPolicy: Qt.NoFocus }
+                TabButton { text: qsTr("Algebra"); focusPolicy: Qt.NoFocus }
             }
             StackLayout {
                 Layout.fillWidth: true
@@ -398,6 +412,13 @@ ApplicationWindow {
                             ? qsTr("Copied a curve to the Graph tab")
                             : qsTr("Copied %1 curves to the Graph tab").arg(curves.length)
                     }
+                }
+                AlgebraPane {
+                    id: algebraPane
+                    objectName: "algebraPane"
+                    calculator: calc
+                    monoFont: root.monoFont
+                    uiFont: root.uiFont
                 }
             }
         }

@@ -81,6 +81,8 @@ public:
     // A vector shows ShownElements of its elements at most.
     QString formatValue(const Value &value) const;
     static constexpr qsizetype ShownElements = 30;
+    // A matrix shows ShownRows of its rows and columns at most.
+    static constexpr qsizetype ShownRows = 12;
     // Names starting with `prefix`, as maps with text (the name, functions
     // with their parenthesis), insert (what to put in) and detail.
     Q_INVOKABLE QVariantList completions(const QString &prefix) const;
@@ -131,6 +133,13 @@ public:
     QString sessionJson() const;
     bool loadSessionJson(const QString &json);
     static QString stateFile();
+
+    // Every variable with its value, the history's and the environment's
+    // own, ans and those with errors aside.
+    QList<std::pair<QString, Value>> variableValues() const;
+    // Whether the variable is plain numbers in brackets, [1, 2], which the
+    // Algebra tab may move rather than a value something else computes.
+    bool isPlainValue(const QString &name) const;
 
     Environment &environment() { return m_env; }
     const Worksheet &worksheet() const { return m_sheet; }

@@ -661,6 +661,61 @@ private slots:
         QTRY_VERIFY(!calc->isVariable(u"x"_s));
         QCOMPARE(graph->property("curves").toList(), curves);
 
+        // The Algebra tab draws the vectors and matrices among the
+        // variables, with what it knows of each.
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+        QTRY_COMPARE(pages->property("currentIndex").toInt(), 3);
+        auto *algebra = window->findChild<QQuickItem *>(u"algebraView"_s);
+        QVERIFY(algebra);
+        QTRY_VERIFY(algebra->isVisible() && algebra->width() > 100);
+        QVERIFY(calc->evaluate(u"v = [-1; 2]"_s));
+        QVERIFY(calc->evaluate(u"A = [2 1; 1 2]"_s));
+        QVERIFY(calc->evaluate(u"w = A * v"_s));
+        const auto object = [algebra](const QString &name) {
+            for (const QVariant &entry : algebra->property("objects").toList()) {
+                if (entry.toMap().value(u"name"_s).toString() == name)
+                    return entry.toMap();
+            }
+            return QVariantMap();
+        };
+        QTRY_VERIFY(!object(u"w"_s).isEmpty());
+        QCOMPARE(object(u"A"_s).value(u"kind"_s).toString(), u"matrix"_s);
+        QCOMPARE(object(u"A"_s).value(u"info"_s).toString(), u"det 3 · λ 1, 3"_s);
+        QVERIFY(object(u"v"_s).value(u"plain"_s).toBool());
+        QVERIFY(!object(u"w"_s).value(u"plain"_s).toBool());
+        QVERIFY(!algebra->property("threeD").toBool());
+        screenshot(window, u"algebra"_s);
+        // Dragging v's tip changes v, and w follows.
+        const auto at = [algebra](double x, double y) {
+            QPointF pixel;
+            QMetaObject::invokeMethod(algebra, "toPixel", Q_RETURN_ARG(QPointF, pixel), Q_ARG(double, x),
+                                      Q_ARG(double, y), Q_ARG(double, 0));
+            return algebra->mapToScene(pixel).toPoint();
+        };
+        const QPoint from = at(-1, 2);
+        const QPoint to = at(1, 2);
+        QTest::mousePress(window, Qt::LeftButton, {}, from);
+        for (int step = 1; step <= 8; ++step)
+            QTest::mouseMove(window, from + (to - from) * step / 8);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, to);
+        const auto valueText = [calc](const QString &name) {
+            for (const auto &[variable, value] : calc->variableValues()) {
+                if (variable == name)
+                    return value.source();
+            }
+            return QString();
+        };
+        QTRY_COMPARE(valueText(u"v"_s), u"[1; 2]"_s);
+        QCOMPARE(valueText(u"w"_s), u"[4; 5]"_s);
+        // Three elements go into space.
+        QVERIFY(calc->evaluate(u"u = [1, 2, 3]"_s));
+        QTRY_VERIFY(algebra->property("threeD").toBool());
+        auto *spaceButton = window->findChild<QQuickItem *>(u"spaceButton"_s);
+        QVERIFY(spaceButton);
+        click(spaceButton);
+        QTRY_VERIFY(!algebra->property("threeD").toBool());
+        QVERIFY(!object(u"u"_s).value(u"drawn"_s).toBool());
+
         window->close();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.isEmpty() ? QString() : warnings.first().toString()));
     }

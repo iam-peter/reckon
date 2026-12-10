@@ -7,6 +7,7 @@ qt_add_qml_module(reckon_core
     SOURCES
         core/Number.h
         core/Value.h core/Value.cpp
+        core/Linear.h core/Linear.cpp
         core/Lexer.h core/Lexer.cpp
         core/Expression.h core/Parser.cpp
         core/Environment.h core/Environment.cpp
@@ -49,6 +50,8 @@ qt_add_qml_module(reckon_ui
         qml/Icon.qml
         qml/IconButton.qml
         qml/Display.qml
+        qml/MatrixGrid.qml
+        qml/AlgebraPane.qml
         qml/Editor.qml
         qml/Keypad.qml
         qml/KeypadButton.qml
@@ -64,6 +67,7 @@ qt_add_qml_module(reckon_ui
         qml/PanelHeader.qml
     SOURCES
         ui/GraphView.h ui/GraphView.cpp ui/GraphView3D.cpp
+        ui/AlgebraView.h ui/AlgebraView.cpp
         ui/PlotStyle.h ui/PlotStyle.cpp
         ui/ColorBar.h ui/ColorBar.cpp
         ui/SeriesSwatch.h ui/SeriesSwatch.cpp
@@ -72,6 +76,7 @@ qt_add_qml_module(reckon_ui
         ui/Fonts.h ui/Fonts.cpp
     RESOURCES
         icons/book-open.svg
+        icons/box.svg
         icons/braces.svg
         icons/calculator.svg
         icons/chart-line.svg

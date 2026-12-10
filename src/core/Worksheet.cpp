@@ -273,9 +273,9 @@ void Worksheet::evaluate(int index)
             const Value value = statement.value->evaluate(*m_env);
             // A vector may have NaN and Inf among its elements, as 1 ./ x
             // has at 0.
-            if (!value.isVector() && std::isnan(value.at(0)))
+            if (!value.isArray() && std::isnan(value.at(0)))
                 throw CalcError{u"Not a number"_s};
-            if (!value.isVector() && std::isinf(value.at(0)))
+            if (!value.isArray() && std::isinf(value.at(0)))
                 throw CalcError{u"Result is too large"_s};
             entry.value = value;
             entry.definition.clear();
@@ -524,9 +524,11 @@ QString Worksheet::replaceReferences(const QString &source, const QString &name,
             ++next;
         // 2x would become 25 and x y two numbers in a row: those get (5),
         // and so does a negative number, which ^ and ! would take apart.
-        const bool parenthesize = text.startsWith(u'-')
+        // An array in brackets is whole as it is: [1, 2](2) picks from it
+        // and 2[1, 2] multiplies it.
+        const bool parenthesize = !text.startsWith(u'[') && (text.startsWith(u'-')
             || runsInto(previous >= 0 ? result[previous] : QChar(u' '),
-                        next < result.size() ? result[next] : QChar(u' '));
+                        next < result.size() ? result[next] : QChar(u' ')));
         result.replace(start, end - start, parenthesize ? u'(' + text + u')' : text);
     }
     return result;

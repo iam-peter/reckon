@@ -18,12 +18,24 @@ QVariant HistoryModel::data(const QModelIndex &index, int role) const
     case ExpressionRole:
         return entry.expression;
     case ValueRole: {
-        if (!entry.value.isVector())
-            return entry.value.at(0);
-        QVariantList elements;
-        for (qsizetype i = 0; i < entry.value.size(); ++i)
-            elements.append(entry.value.at(i));
-        return elements;
+        // A number, a vector's list of numbers, a matrix' list of rows.
+        const Value &value = entry.value;
+        if (!value.isArray())
+            return value.at(0);
+        QVariantList rows;
+        for (qsizetype r = 0; r < value.rows(); ++r) {
+            QVariantList row;
+            for (qsizetype c = 0; c < value.cols(); ++c)
+                row.append(value.at(r, c));
+            rows.append(QVariant(row));
+        }
+        return value.rows() == 1 ? rows.value(0) : QVariant(rows);
+    }
+    case GridRole: {
+        QVariantList rows;
+        for (const QStringList &row : entry.grid)
+            rows.append(row);
+        return rows;
     }
     case ResultRole:
         return entry.result;
@@ -52,7 +64,7 @@ QHash<int, QByteArray> HistoryModel::roleNames() const
         {ResultRole, "result"}, {ErrorRole, "error"},
         {ErrorPositionRole, "errorPosition"}, {IsErrorRole, "isError"},
         {NameRole, "name"}, {IsDefinitionRole, "isDefinition"},
-        {ReplacedRole, "replaced"}, {RevisionRole, "revision"},
+        {ReplacedRole, "replaced"}, {RevisionRole, "revision"}, {GridRole, "grid"},
     };
 }
 
@@ -112,14 +124,17 @@ void HistoryModel::sync(const QList<HistoryEntry> &entries)
         emit countChanged();
 }
 
-void HistoryModel::reformat(const std::function<QString(const Value &)> &format)
+void HistoryModel::reformat(const std::function<QString(const Value &)> &format,
+                            const std::function<QList<QStringList>(const Value &)> &grid)
 {
     for (HistoryEntry &entry : m_entries) {
-        if (entry.error.isEmpty() && !entry.definition)
+        if (entry.error.isEmpty() && !entry.definition) {
             entry.result = format(entry.value);
+            entry.grid = grid(entry.value);
+        }
     }
     if (!m_entries.isEmpty())
-        emit dataChanged(index(0), index(int(m_entries.size()) - 1), {ResultRole});
+        emit dataChanged(index(0), index(int(m_entries.size()) - 1), {ResultRole, GridRole});
 }
 
 QString HistoryModel::expressionAt(int row) const

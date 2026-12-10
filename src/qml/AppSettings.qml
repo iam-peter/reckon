@@ -26,7 +26,7 @@ QtObject {
         property bool keypad: false
         property bool sidePanel: true
         property int sideTab: 0
-        property int page: 0 // the tab: calculator, graph, script
+        property int page: 0 // the tab: calculator, graph, script, algebra
         property real sideWidth: 300
     }
 
@@ -44,6 +44,13 @@ QtObject {
         category: "graph"
 
         property var curves: []
+        property bool showGrid: true
+    }
+
+    readonly property Settings algebra: Settings {
+        category: "algebra"
+
+        property string mode: "auto" // "2d", "3d", or auto: 3D for anything in three
         property bool showGrid: true
     }
 

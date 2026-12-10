@@ -58,6 +58,7 @@ ListView {
         required property string name
         required property string expression
         required property string result
+        required property var grid
         required property string error
         required property int errorPosition
         required property bool isError
@@ -241,8 +242,35 @@ ListView {
                 wrapMode: Text.WordWrap
             }
 
+            // A matrix or a column as a grid, at the right like a number.
+            MatrixGrid {
+                id: resultGrid
+                objectName: "resultGrid"
+                x: parent.width - width
+                width: Math.min(implicitWidth, parent.width)
+                visible: row.grid.length > 0 && !row.editing && !row.isError
+                rows: visible ? row.grid : []
+                font: display.resultFont
+                color: Theme.result
+                opacity: row.replaced !== "" ? 0.6 : 1
+                clip: implicitWidth > parent.width
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.RightButton)
+                            rowMenu.popup()
+                        else
+                            display.insertRequested(row.name)
+                    }
+                }
+            }
+
             Text {
                 id: resultText
+                visible: !resultGrid.visible
                 width: parent.width
                 // While editing: what the change would give.
                 readonly property string pending: row.editing ? display.calculator.preview(editField.text) : ""

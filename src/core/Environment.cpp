@@ -151,7 +151,7 @@ Value Environment::call(const QString &name, const QList<Value> &arguments, int 
         bool vectors = false;
         if (builtin->maxArgs < 0 && !builtin->callValues) {
             for (const Value &argument : arguments) {
-                vectors = vectors || argument.isVector();
+                vectors = vectors || argument.isArray();
                 for (qsizetype i = 0; i < argument.size(); ++i)
                     spread.append(argument.at(i));
             }
@@ -187,7 +187,7 @@ Value Environment::eachElement(const QList<Value> &arguments, int position, bool
     qsizetype size = -1;
     const Value *sized = nullptr;
     for (const Value &argument : arguments) {
-        if (!argument.isVector())
+        if (!argument.isArray())
             continue;
         if (sized)
             checkSameSize(*sized, argument, position);
@@ -217,7 +217,7 @@ Value Environment::eachElement(const QList<Value> &arguments, int position, bool
             result.append(call(numbers));
         }
     }
-    return Value::vector(std::move(result));
+    return Value::matrix(sized->rows(), sized->cols(), std::move(result));
 }
 
 FunctionPredicate Environment::callPredicate() const

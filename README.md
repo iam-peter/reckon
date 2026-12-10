@@ -9,9 +9,10 @@ written with Qt Quick: you type expressions, they go into a history with
 their results, and variables and your own functions stay around. The
 history is live, like QML bindings: change an entry and everything that
 depends on it follows. On top of what SpeedCrunch does, Reckon plots
-`y = f(x)` curves the way the old macOS Grapher did and runs JavaScript
-against the calculator, so a few lines of script can define functions,
-fill variables and plot data the way MATLAB does.
+`y = f(x)` curves the way the old macOS Grapher did, computes with
+vectors and matrices and draws them the way GeoGebra does, and runs
+JavaScript against the calculator, so a few lines of script can define
+functions, fill variables and plot data the way MATLAB does.
 
 ![Reckon's Calculator tab with a few expressions and the side panel](docs/screenshots/main.png)
 
@@ -35,24 +36,24 @@ sudo apt update && sudo apt install reckon
 
 ## Using it
 
-The window has three tabs, Calculator, Graph and Script, with the side
-panel next to them; View → Calculator, Graph and Script switch between
-them. The Calculator tab is the display with the expression line under
-it. Enter evaluates; the result appears under the expression,
-right-aligned, and becomes `ans`. While typing, the result so far shows
-above the line, the expression is colored by what its parts are, and a
-popup completes the names of functions and variables (Tab or Enter
-takes one). Up and Down walk through earlier expressions, Escape clears
-the line. A click on a result in the display puts its name, such as
-`$3`, into the line; the entry's menu inserts the value or the
-expression instead. The keypad, part of the Calculator tab, has the
-digits, operators and common functions for clicking.
+The window has four tabs, Calculator, Graph, Script and Algebra, with
+the side panel next to them; the View menu switches between them. The
+Calculator tab is the display with the expression line under it. Enter
+evaluates; the result appears under the expression, right-aligned, and
+becomes `ans`. While typing, the result so far shows above the line, the
+expression is colored by what its parts are, and a popup completes the
+names of functions and variables (Tab or Enter takes one). Up and Down
+walk through earlier expressions, Escape clears the line. A click on a
+result in the display puts its name, such as `$3`, into the line; the
+entry's menu inserts the value or the expression instead. The keypad,
+part of the Calculator tab, has the digits, operators and common
+functions for clicking.
 
 The side panel has the variables, the built-in functions, a table of
 constants, the history and your own functions, each with a search box.
-It serves all three tabs: a click inserts the name into the current
-tab's input, the expression line, the curve typed in last, or the
-script at its cursor.
+It serves all four tabs: a click inserts the name into the current
+tab's input, the expression line, the curve typed in last, the script
+at its cursor, or the Algebra tab's line.
 
 The variables tab manages the variables. The plus and the pencil open
 one editor for `name = expression`, empty to add a variable or filled
@@ -67,7 +68,7 @@ using each.
 | Enter | Evaluate the expression line |
 | Up, Down | Earlier expressions, or the completions while they show |
 | Escape | Close the completions, clear the line, or leave an edit |
-| Ctrl+L, Ctrl+G, Ctrl+J | Calculator, Graph or Script tab |
+| Ctrl+L, Ctrl+G, Ctrl+J, Ctrl+B | Calculator, Graph, Script or Algebra tab |
 | Ctrl+P, Ctrl+K | Show or hide the side panel, the keypad |
 | Ctrl+1 … Ctrl+5 | Variables, functions, constants, history, your functions |
 | Ctrl+R, Ctrl+E | Copy `ans`, the last entry's expression |
@@ -134,6 +135,18 @@ copying a number, and `f(x) = x * k` reads `k` whenever it runs.
   `cumprod`, `diff`, `sort`, `flip`, `dot`, `cross` and `norm` work on
   whole vectors. Dividing by zero inside a vector gives `∞` rather than
   an error, as it does in MATLAB, so `1 ./ v` plots where it can.
+- Matrices: rows end with `;`, `[1, 2; 3, 4]`, and blocks join,
+  `[A, v; 0, 0, 1]`. `*` multiplies matrices, `^` raises a square one to
+  a whole power, `A \ b` solves `A x = b` (by least squares when there
+  are more equations than unknowns), `b / A` solves `x A = b`, and `'`
+  transposes. `eye`, `zeros`, `ones`, `size`, `reshape`, `diag`,
+  `transpose`, `inv`, `det`, `trace`, `rank`, `rref`, `eig` (real
+  eigenvalues) and `norm` do the rest. Functions of any number of values
+  take all of a matrix' elements, so `sum(A)` adds them all. A matrix
+  result shows as a grid in the history.
+- Indexing, as MATLAB writes it: `v(2)`, `A(1, 2)`, `A(2, :)` for a row,
+  `v(end)`, `v(2:end)`, and `v(v > 2)` for the elements a comparison
+  picks. On a plain number, `x(2)` is still `x` times 2.
 
 Results come out in the format and precision set in the Settings menu or
 the status bar: general, fixed, scientific, engineering, binary, octal or
@@ -164,6 +177,28 @@ bottom. While the pointer is over the plot, every curve's value at that
 `x` is shown. The curves follow the calculator: after `a = 2`, a curve
 `a sin(x)` redraws. The graph can be copied or saved as a PNG.
 
+### Algebra
+
+![The Algebra tab with a matrix, the grid it maps, and two vectors](docs/screenshots/algebra.png)
+
+The Algebra tab (Ctrl+B) shows the variables that are vectors of two or
+three elements, or square matrices of two or three rows, as geometry.
+Vectors are arrows from the origin. A matrix is drawn as the map it is:
+the grid as it carries it, the image of the unit square or cube, its
+columns as arrows (`Ae₁`, `Ae₂`), and the lines of its real
+eigenvectors with their eigenvalues. The list beside the view has each
+one's value with its length, or a matrix' determinant and eigenvalues;
+the eye hides one, and a click puts its name into the line at the
+bottom, which evaluates into the history like the expression line.
+
+In the plane, drag pans and the wheel zooms. An arrow whose variable is
+plain numbers, `v = [2, 1]`, has a handle on its tip: dragging it
+changes the variable, and everything depending on it follows, so after
+`w = A * v` the arrow of `w` moves along. Anything with three dimensions
+switches to space, where drag turns the view; the cube button picks the
+plane or space by hand, and a double click goes back to the standard
+view.
+
 ### Scripts
 
 ![The Script tab with a script, the figure it plotted and its output](docs/screenshots/script.png)
@@ -178,6 +213,7 @@ calc.eval("0:0.5:2")            // vectors as arrays: [0, 0.5, 1, 1.5, 2]
 calc.run("x = 5")               // evaluates into the history, as if typed
 calc.get("x"); calc.set("x", 1); calc.has("x"); calc.ans
 calc.set("v", [1, 2, 3])        // an array becomes a vector
+calc.set("A", [[1, 2], [3, 4]]) // and an array of rows a matrix
 calc.define("cube", x => x * x * x)   // cube(3) now works in expressions
 calc.undefine("cube")
 calc.format(1 / 3)              // "0.333333333333333", like a result
@@ -339,25 +375,27 @@ with the release's version, and fills the stable channel.
 ## Layout
 
 - `src/core` — no Qt Quick dependency: the `Lexer` and `Parser` of the
-  expression language, the `Value`s it computes, numbers or vectors, the
-  `Environment` (variables, user and script functions, the angle unit)
-  the expressions evaluate against, the `Worksheet` (the history as
-  bindings: dependencies, updates, loops), the built-in `Functions` and
-  the table of `Constants`, the `Formatter` of results, the list
-  `Models`, `Calculator` (the facade QML talks to: history, sessions,
-  settings), `ScriptEngine` (QJSEngine with the `calc` object and
-  MATLAB's plotting functions), the `Figure` those draw into, with its
-  `Axes`, `Colormap`s and `Contours`, and `ScriptLibrary` (the script
-  files). QML module `Reckon.Core`.
+  expression language, the `Value`s it computes, numbers or arrays, with
+  the matrix algebra in `Linear`, the `Environment` (variables, user and
+  script functions, the angle unit) the expressions evaluate against,
+  the `Worksheet` (the history as bindings: dependencies, updates,
+  loops), the built-in `Functions` and the table of `Constants`, the
+  `Formatter` of results, the list `Models`, `Calculator` (the facade
+  QML talks to: history, sessions, settings), `ScriptEngine` (QJSEngine
+  with the `calc` object and MATLAB's plotting functions), the `Figure`
+  those draw into, with its `Axes`, `Colormap`s and `Contours`, and
+  `ScriptLibrary` (the script files). QML module `Reckon.Core`.
 - `src/ui` — `GraphView`, the item that samples and paints the curves
   and the series of a figure's axes, in 3D in `GraphView3D.cpp`;
   `PlotStyle`, the line styles, markers and ticks it shares with the
-  legend's `SeriesSwatch` and the `ColorBar`; `ExpressionHighlighter`
-  for the expression line; `Clipboard`, `Fonts`.
+  legend's `SeriesSwatch`, the `ColorBar` and `AlgebraView`, which draws
+  vectors and matrices; `ExpressionHighlighter` for the expression line;
+  `Clipboard`, `Fonts`.
 - `src/qml` — the window (`Main`) with its tabs: the calculator's
-  `Display`, `Editor` with its completer and `Keypad`, the `GraphPane`
-  and the `ScriptPane` with an `AxesView` per subplot; and the
-  `SidePanel` they share, with its `NameList`s. QML module `Reckon`.
+  `Display` with its `MatrixGrid`, `Editor` with its completer and
+  `Keypad`, the `GraphPane`, the `ScriptPane` with an `AxesView` per
+  subplot and the `AlgebraPane`; and the `SidePanel` they share, with
+  its `NameList`s. QML module `Reckon`.
 - `tests` — the expression engine, the formatter and the calculator as
   QtTest suites, and `tst_ui`, which drives the whole window offscreen
   and fails on any QML warning.

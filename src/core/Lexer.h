@@ -35,7 +35,8 @@ struct Token
 // with a letter or _ and go on with letters, digits and _, or are a
 // history entry's result, $ and its number (see isResultName()); the keyword
 // operators mod, div, and, or, xor, not, shl and shr come out as
-// operators, and so do the element-wise .*, ./ and .^. Throws CalcError at a character it cannot read, unless
+// operators, and so do the element-wise .*, ./ and .^, \ and the
+// transposes ' and .'. Throws CalcError at a character it cannot read, unless
 // `lenient` is set, when that character becomes an Unknown token (for
 // the highlighter, which colors what it can).
 QList<Token> tokenize(const QString &expression, bool lenient = false);

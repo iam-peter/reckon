@@ -14,6 +14,8 @@ struct HistoryEntry
     QString expression;
     Value value;
     QString result; // the value as formatted, or empty for an error
+    // A matrix or a column, row by row, to show as a grid; else empty.
+    QList<QStringList> grid;
     QString error;
     int errorPosition = -1;
     bool definition = false; // `f(x) = ...`: the result is the definition, not a number
@@ -35,7 +37,7 @@ class HistoryModel : public QAbstractListModel
 public:
     enum Role {
         ExpressionRole = Qt::UserRole + 1, ValueRole, ResultRole, ErrorRole, ErrorPositionRole, IsErrorRole,
-        NameRole, IsDefinitionRole, ReplacedRole, RevisionRole,
+        NameRole, IsDefinitionRole, ReplacedRole, RevisionRole, GridRole,
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -54,7 +56,8 @@ public:
     void sync(const QList<HistoryEntry> &entries);
     const QList<HistoryEntry> &entries() const { return m_entries; }
     // Rewrites every result after the number format changed.
-    void reformat(const std::function<QString(const Value &)> &format);
+    void reformat(const std::function<QString(const Value &)> &format,
+                  const std::function<QList<QStringList>(const Value &)> &grid);
 
     Q_INVOKABLE QString expressionAt(int row) const;
     Q_INVOKABLE QString resultAt(int row) const;

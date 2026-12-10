@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 
@@ -63,7 +64,8 @@ void Calculator::setResultFormat(ResultFormat format)
         return;
     m_format.mode = NumberFormat::Mode(format);
     emit formatChanged();
-    m_history->reformat([this](const Value &value) { return formatValue(value); });
+    m_history->reformat([this](const Value &value) { return formatValue(value); },
+                        [this](const Value &value) { return formatGrid(value, m_format, ShownRows); });
     refreshVariables();
 }
 
@@ -74,7 +76,8 @@ void Calculator::setPrecision(int precision)
         return;
     m_format.precision = precision;
     emit formatChanged();
-    m_history->reformat([this](const Value &value) { return formatValue(value); });
+    m_history->reformat([this](const Value &value) { return formatValue(value); },
+                        [this](const Value &value) { return formatGrid(value, m_format, ShownRows); });
     refreshVariables();
 }
 
@@ -84,7 +87,8 @@ void Calculator::setGroupDigits(bool group)
         return;
     m_format.groupDigits = group;
     emit formatChanged();
-    m_history->reformat([this](const Value &value) { return formatValue(value); });
+    m_history->reformat([this](const Value &value) { return formatValue(value); },
+                        [this](const Value &value) { return formatGrid(value, m_format, ShownRows); });
     refreshVariables();
 }
 
@@ -167,6 +171,8 @@ HistoryEntry Calculator::historyEntry(int index) const
         entry.definition = !sheet.definition.isEmpty();
         entry.value = sheet.value;
         entry.result = entry.definition ? sheet.definition : formatValue(sheet.value);
+        if (!entry.definition)
+            entry.grid = formatGrid(sheet.value, m_format, ShownRows);
     }
     QStringList replaced;
     for (const QString &name : sheet.names) {
@@ -205,7 +211,7 @@ QString Calculator::preview(const QString &expression) const
         // yet; the ones at the start would bind, which needs no assigning.
         Environment scratch = m_env;
         const Value value = statement.value->evaluate(scratch);
-        if (!value.isVector() && !std::isfinite(value.at(0)))
+        if (!value.isArray() && !std::isfinite(value.at(0)))
             return {};
         return formatValue(value);
     } catch (const CalcError &) {
@@ -298,12 +304,44 @@ void Calculator::unbindFunction(const QString &name)
 // A value written into an expression: exact, as short as that allows.
 QString Calculator::numberText(const Value &value)
 {
-    if (!value.isVector())
-        return QString::number(value.at(0), 'g', QLocale::FloatingPointShortest);
-    QStringList parts;
-    for (qsizetype i = 0; i < value.size(); ++i)
-        parts.append(QString::number(value.at(i), 'g', QLocale::FloatingPointShortest));
-    return u'[' + parts.join(u", "_s) + u']';
+    auto text = [](Number x) { return QString::number(x, 'g', QLocale::FloatingPointShortest); };
+    if (!value.isArray())
+        return text(value.at(0));
+    QStringList rows;
+    for (qsizetype r = 0; r < value.rows(); ++r) {
+        QStringList row;
+        for (qsizetype c = 0; c < value.cols(); ++c)
+            row.append(text(value.at(r, c)));
+        rows.append(row.join(u", "_s));
+    }
+    return u'[' + rows.join(u"; "_s) + u']';
+}
+
+QList<std::pair<QString, Value>> Calculator::variableValues() const
+{
+    QList<std::pair<QString, Value>> values;
+    const auto &variables = m_env.variables();
+    for (auto it = variables.cbegin(); it != variables.cend(); ++it) {
+        if (it.key() != u"ans"_s && !m_sheet.owns(it.key()))
+            values.append({it.key(), it.value()});
+    }
+    for (const QString &name : m_sheet.variableNames()) {
+        const Worksheet::Entry &entry = m_sheet.entries()[m_sheet.ownerIndex(name)];
+        if (entry.error.isEmpty())
+            values.append({name, entry.value});
+    }
+    return values;
+}
+
+bool Calculator::isPlainValue(const QString &name) const
+{
+    const int owner = m_sheet.ownerIndex(name);
+    if (owner < 0)
+        return m_env.variables().contains(name) && name != u"ans"_s;
+    if (m_sheet.isFunction(name))
+        return false;
+    static const QRegularExpression plain(uR"(^\[[-+0-9.eE,;\s]*\]$)"_s);
+    return plain.match(m_sheet.valueSource(owner)).hasMatch();
 }
 
 std::optional<Value> Calculator::currentValue(const QString &name) const
@@ -441,9 +479,9 @@ QString Calculator::checkVariable(const QString &text, const QString &current) c
     try {
         Environment scratch = m_env;
         const Value value = parseExpression(expression, functionPredicate())->evaluate(scratch);
-        if (!value.isVector() && std::isnan(value.at(0)))
+        if (!value.isArray() && std::isnan(value.at(0)))
             return u"Not a number"_s;
-        if (!value.isVector() && std::isinf(value.at(0)))
+        if (!value.isArray() && std::isinf(value.at(0)))
             return u"Result is too large"_s;
     } catch (const CalcError &error) {
         return error.message;
@@ -597,9 +635,9 @@ QString Calculator::setVariable(const QString &name, const QString &text)
     } catch (const CalcError &error) {
         return error.message;
     }
-    if (!value.isVector() && std::isnan(value.at(0)))
+    if (!value.isArray() && std::isnan(value.at(0)))
         return u"Not a number"_s;
-    if (!value.isVector() && std::isinf(value.at(0)))
+    if (!value.isArray() && std::isinf(value.at(0)))
         return u"Result is too large"_s;
 
     const int owner = m_sheet.ownerIndex(name);
@@ -790,15 +828,43 @@ void Calculator::newSession()
 // Results are saved for other programs to read.
 namespace {
 
-// A vector as an array of its numbers.
+// A vector as an array of its numbers, any other array as an array of
+// its rows.
 QJsonValue toJson(const Value &value)
 {
-    if (!value.isVector())
+    if (!value.isArray())
         return value.at(0);
-    QJsonArray array;
-    for (qsizetype i = 0; i < value.size(); ++i)
-        array.append(value.at(i));
-    return array;
+    QJsonArray rows;
+    for (qsizetype r = 0; r < value.rows(); ++r) {
+        QJsonArray row;
+        for (qsizetype c = 0; c < value.cols(); ++c)
+            row.append(value.at(r, c));
+        if (value.rows() == 1)
+            return row;
+        rows.append(row);
+    }
+    return rows;
+}
+
+Value fromJson(const QJsonValue &json)
+{
+    if (!json.isArray())
+        return json.toDouble();
+    const QJsonArray array = json.toArray();
+    if (array.isEmpty() || !array.first().isArray()) {
+        QList<Number> elements;
+        for (const QJsonValue &element : array)
+            elements.append(element.toDouble());
+        return Value::vector(elements);
+    }
+    const qsizetype cols = array.first().toArray().size();
+    QList<Number> elements(array.size() * cols, 0);
+    for (qsizetype r = 0; r < array.size(); ++r) {
+        const QJsonArray row = array[r].toArray();
+        for (qsizetype c = 0; c < cols; ++c)
+            elements[c * array.size() + r] = row.at(c).toDouble();
+    }
+    return Value::matrix(array.size(), cols, elements);
 }
 
 } // namespace
@@ -862,16 +928,8 @@ bool Calculator::loadSessionJson(const QString &json)
     m_env.setVariable(u"ans"_s, 0);
     m_env.clearFunctions();
     const QJsonObject variables = session.value(u"variables"_s).toObject();
-    for (auto it = variables.begin(); it != variables.end(); ++it) {
-        if (it.value().isArray()) {
-            QList<Number> elements;
-            for (const QJsonValue &element : it.value().toArray())
-                elements.append(element.toDouble());
-            m_env.setVariable(it.key(), Value::vector(elements));
-        } else {
-            m_env.setVariable(it.key(), it.value().toDouble());
-        }
-    }
+    for (auto it = variables.begin(); it != variables.end(); ++it)
+        m_env.setVariable(it.key(), fromJson(it.value()));
 
     const QJsonArray functions = session.value(u"functions"_s).toArray();
     for (const QJsonValue &value : functions) {

@@ -21,3 +21,7 @@ QString formatNumber(Number value, const NumberFormat &format = {});
 // A number as formatNumber() has it, a vector as [1, 2, 3]; past `limit`
 // elements, unless it is 0, the middle ones give way to an ellipsis.
 QString formatResult(const Value &value, const NumberFormat &format = {}, qsizetype limit = 0);
+// An array of more than one row as its rows of formatted elements, to
+// show as a grid; past `limit` rows or columns, unless it is 0, the
+// middle ones give way to ⋮ or ⋯. Empty for anything else.
+QList<QStringList> formatGrid(const Value &value, const NumberFormat &format = {}, qsizetype limit = 0);

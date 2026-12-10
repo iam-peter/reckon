@@ -9,41 +9,74 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-// A number, or a vector as an array.
+// A number, a vector as an array, any other array as an array of rows.
 QJSValue toScript(QJSEngine *js, const Value &value)
 {
-    if (!value.isVector())
+    if (!value.isArray())
         return QJSValue(value.at(0));
-    QJSValue array = js->newArray(uint(value.size()));
-    for (qsizetype i = 0; i < value.size(); ++i)
-        array.setProperty(quint32(i), value.at(i));
-    return array;
+    auto row = [&](qsizetype r) {
+        QJSValue array = js->newArray(uint(value.cols()));
+        for (qsizetype c = 0; c < value.cols(); ++c)
+            array.setProperty(quint32(c), value.at(r, c));
+        return array;
+    };
+    if (value.rows() == 1)
+        return row(0);
+    QJSValue rows = js->newArray(uint(value.rows()));
+    for (qsizetype r = 0; r < value.rows(); ++r)
+        rows.setProperty(quint32(r), row(r));
+    return rows;
 }
 
 QVariant toVariant(const Value &value)
 {
-    if (!value.isVector())
+    if (!value.isArray())
         return value.at(0);
-    QVariantList elements;
-    for (qsizetype i = 0; i < value.size(); ++i)
-        elements.append(value.at(i));
-    return elements;
+    QVariantList rows;
+    for (qsizetype r = 0; r < value.rows(); ++r) {
+        QVariantList row;
+        for (qsizetype c = 0; c < value.cols(); ++c)
+            row.append(value.at(r, c));
+        rows.append(QVariant(row));
+    }
+    return value.rows() == 1 ? rows.value(0) : QVariant(rows);
 }
 
-// A number, or an array of numbers as a vector.
+// A number, an array of numbers as a vector, an array of such arrays,
+// all as long, as a matrix of those rows.
 Value fromScript(const QJSValue &value)
 {
-    if (value.isArray()) {
-        const int length = value.property(u"length"_s).toInt();
+    auto numbers = [](const QJSValue &array) {
+        const int length = array.property(u"length"_s).toInt();
         QList<Number> elements;
         elements.reserve(length);
         for (int i = 0; i < length; ++i) {
-            const QJSValue element = value.property(quint32(i));
+            const QJSValue element = array.property(quint32(i));
             if (!element.isNumber())
                 throw CalcError{u"A vector holds numbers only"_s};
             elements.append(element.toNumber());
         }
-        return Value::vector(std::move(elements));
+        return elements;
+    };
+    if (value.isArray()) {
+        const int length = value.property(u"length"_s).toInt();
+        if (length == 0 || !value.property(0).isArray())
+            return Value::vector(numbers(value));
+        QList<QList<Number>> rows;
+        for (int r = 0; r < length; ++r) {
+            const QJSValue row = value.property(quint32(r));
+            if (!row.isArray())
+                throw CalcError{u"A matrix is an array of rows, each an array of numbers"_s};
+            rows.append(numbers(row));
+            if (rows.last().size() != rows.first().size())
+                throw CalcError{u"The rows of a matrix need as many numbers"_s};
+        }
+        const qsizetype cols = rows.first().size();
+        QList<Number> elements(length * cols, 0);
+        for (qsizetype r = 0; r < length; ++r)
+            for (qsizetype c = 0; c < cols; ++c)
+                elements[c * length + r] = rows[r][c];
+        return Value::matrix(length, cols, std::move(elements));
     }
     if (!value.isNumber() && !value.isBool())
         throw CalcError{u"Expected a number or an array of numbers"_s};

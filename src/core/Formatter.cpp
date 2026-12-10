@@ -152,21 +152,56 @@ QString formatNumber(Number value, const NumberFormat &format)
     return QString::number(value);
 }
 
+namespace {
+
+// The places to show out of n: all of them, or the first ones and the
+// last, -1 standing for the gap.
+QList<qsizetype> shownPlaces(qsizetype n, qsizetype limit, qsizetype tail)
+{
+    QList<qsizetype> places;
+    const bool cut = limit > 0 && n > limit;
+    const qsizetype head = cut ? std::max<qsizetype>(limit - tail, 1) : n;
+    for (qsizetype i = 0; i < head; ++i)
+        places.append(i);
+    if (cut) {
+        places.append(-1);
+        for (qsizetype i = n - tail; i < n; ++i)
+            places.append(i);
+    }
+    return places;
+}
+
+} // namespace
+
 QString formatResult(const Value &value, const NumberFormat &format, qsizetype limit)
 {
-    if (!value.isVector())
+    if (!value.isArray())
         return formatNumber(value.at(0), format);
-    const qsizetype n = value.size();
-    const bool cut = limit > 0 && n > limit;
-    // The first ones and the last two.
-    const qsizetype head = cut ? std::max<qsizetype>(limit - 2, 1) : n;
-    QStringList parts;
-    for (qsizetype i = 0; i < head; ++i)
-        parts.append(formatNumber(value.at(i), format));
-    if (cut) {
-        parts.append(u"…"_s);
-        for (qsizetype i = n - 2; i < n; ++i)
-            parts.append(formatNumber(value.at(i), format));
+    QStringList rows;
+    for (qsizetype r : shownPlaces(value.rows(), limit, 2)) {
+        if (r < 0) {
+            rows.append(u"…"_s);
+            continue;
+        }
+        QStringList row;
+        for (qsizetype c : shownPlaces(value.cols(), limit, 2))
+            row.append(c < 0 ? u"…"_s : formatNumber(value.at(r, c), format));
+        rows.append(row.join(u", "_s));
     }
-    return u'[' + parts.join(u", "_s) + u']';
+    return u'[' + rows.join(u"; "_s) + u']';
+}
+
+QList<QStringList> formatGrid(const Value &value, const NumberFormat &format, qsizetype limit)
+{
+    QList<QStringList> grid;
+    if (!value.isArray() || value.rows() < 2 || value.cols() < 1)
+        return grid;
+    const QList<qsizetype> cols = shownPlaces(value.cols(), limit, 1);
+    for (qsizetype r : shownPlaces(value.rows(), limit, 1)) {
+        QStringList row;
+        for (qsizetype c : cols)
+            row.append(r < 0 ? (c < 0 ? u"⋱"_s : u"⋮"_s) : c < 0 ? u"⋯"_s : formatNumber(value.at(r, c), format));
+        grid.append(row);
+    }
+    return grid;
 }

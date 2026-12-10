@@ -23,7 +23,7 @@ class TestEngine : public QObject
     QList<Number> vec(const QString &text)
     {
         const Value result = value(text);
-        if (!result.isVector())
+        if (!result.isArray())
             qWarning() << text << "is not a vector";
         return result.elements();
     }
@@ -323,18 +323,124 @@ private slots:
         QCOMPARE(vec(u"v * 2"_s), (L{2, 4, 6}));
 
         int position = -1;
-        QCOMPARE(errorOf(u"[1 2] * [3 4]"_s, &position), u"Use .* to multiply vectors element by element"_s);
+        QCOMPARE(errorOf(u"[1 2] * [3 4]"_s, &position),
+                 u"The sizes do not fit, 1×2 times 1×2: use .* to multiply element by element"_s);
         QCOMPARE(position, 6);
         QCOMPARE(errorOf(u"[1 2] / [3 4]"_s), u"Use ./ to divide vectors element by element"_s);
         QCOMPARE(errorOf(u"[1 2] ^ [3 4]"_s), u"Use .^ to raise vectors element by element"_s);
         QCOMPARE(errorOf(u"[1 2] + [1 2 3]"_s), u"The vectors have different lengths, 2 and 3"_s);
-        QCOMPARE(errorOf(u"[1, 2; 3, 4]"_s), u"Vectors are rows: separate elements with commas or spaces"_s);
         QCOMPARE(errorOf(u"[1, 2"_s), u"Expected ]"_s);
         QCOMPARE(errorOf(u"[1,]"_s), u"Element expected"_s);
         QCOMPARE(errorOf(u"1:[2 3]"_s), u"A vector where a number is needed"_s);
         QCOMPARE(errorOf(u"0:1e-9:1"_s), u"The range has more than 10000000 elements"_s);
         QCOMPARE(errorOf(u"cross([1 2], [3 4])"_s), u"cross needs two vectors of three elements"_s);
         QCOMPARE(errorOf(u"hypot([1 2], 3, 4)"_s), u"hypot takes 2 arguments"_s);
+    }
+
+    void matrices()
+    {
+        using L = QList<Number>;
+        auto shape = [this](const QString &text) { return value(text).sizeText(); };
+        // Rows apart by semicolons; elements are kept column by column.
+        QCOMPARE(shape(u"[1 2 3; 4 5 6]"_s), u"2×3"_s);
+        QCOMPARE(vec(u"[1 2; 3 4]"_s), (L{1, 3, 2, 4}));
+        QCOMPARE(shape(u"[1; 2; 3]"_s), u"3×1"_s);
+        QCOMPARE(shape(u"[1:3; 4:6]"_s), u"2×3"_s);
+        QCOMPARE(shape(u"[[1; 2] [3; 4]]"_s), u"2×2"_s);
+        QCOMPARE(shape(u"[[1 2]; [], [3 4]]"_s), u"2×2"_s);
+        QCOMPARE(shape(u"[]"_s), u"0×0"_s);
+        QCOMPARE(value(u"[1 2; 3 4]"_s).source(), u"[1, 2; 3, 4]"_s);
+        // Transposes and matrix algebra.
+        QCOMPARE(shape(u"(1:3)'"_s), u"3×1"_s);
+        QCOMPARE(value(u"[1 2; 3 4]'"_s).source(), u"[1, 3; 2, 4]"_s);
+        QCOMPARE(eval(u"[1 2 3] * [4 5 6]'"_s), 32.0);
+        QCOMPARE(value(u"[1 2; 3 4] * [5; 6]"_s).source(), u"[17; 39]"_s);
+        QCOMPARE(value(u"[1 2; 3 4]^2"_s).source(), u"[7, 10; 15, 22]"_s);
+        QCOMPARE(value(u"[1 2; 3 4].^2"_s).source(), u"[1, 4; 9, 16]"_s);
+        QCOMPARE(value(u"[2 0; 0 4]^-1"_s).source(), u"[0.5, 0; 0, 0.25]"_s);
+        QCOMPARE(value(u"[2 1; 1 3] \\ [3; 5]"_s).source(), u"[0.80000000000000004; 1.3999999999999999]"_s);
+        QCOMPARE(value(u"[4 6] / [2 0; 0 3]"_s).source(), u"[2, 2]"_s);
+        QCOMPARE(value(u"[2 0; 0 4] + 1"_s).source(), u"[3, 1; 1, 5]"_s);
+        QCOMPARE(value(u"2 \\ [4 6]"_s).source(), u"[2, 3]"_s);
+        // Least squares when there are more equations than unknowns.
+        QCOMPARE(value(u"[1 0; 0 1; 1 1] \\ [1; 1; 2]"_s).source(), u"[1; 1]"_s);
+
+        // Indexing: one index counts down the columns, two pick rows and
+        // columns, : is all of them and end the last.
+        env.assign(u"v"_s, Value::vector({10, 20, 30, 40}));
+        env.assign(u"A"_s, Value::matrix(2, 3, {1, 4, 2, 5, 3, 6}));
+        QCOMPARE(eval(u"v(2)"_s), 20.0);
+        QCOMPARE(eval(u"v(end)"_s), 40.0);
+        QCOMPARE(vec(u"v(2:3)"_s), (L{20, 30}));
+        QCOMPARE(vec(u"v(end - 1:end)"_s), (L{30, 40}));
+        QCOMPARE(vec(u"v([1 1])"_s), (L{10, 10}));
+        QCOMPARE(eval(u"A(2, 3)"_s), 6.0);
+        QCOMPARE(eval(u"A(4)"_s), 5.0);
+        QCOMPARE(value(u"A(:, 2)"_s).source(), u"[2; 5]"_s);
+        QCOMPARE(value(u"A(1, :)"_s).source(), u"[1, 2, 3]"_s);
+        QCOMPARE(value(u"A(:, [1 end])"_s).source(), u"[1, 3; 4, 6]"_s);
+        QCOMPARE(shape(u"A(:)"_s), u"6×1"_s);
+        QCOMPARE(eval(u"[10 20 30](2)"_s), 20.0);
+        QCOMPARE(eval(u"v(2)^2"_s), 400.0);
+        // Masks pick elements.
+        QCOMPARE(vec(u"v(v > 15)"_s), (L{20, 30, 40}));
+        QCOMPARE(vec(u"v(v > 15 & v < 35)"_s), (L{20, 30}));
+        QCOMPARE(vec(u"v(~(v > 15))"_s), L{10});
+        QCOMPARE(vec(u"A(A > 3)"_s), (L{4, 5, 6}));
+        // On a number, x(2) is x times 2 as ever, and x(3)^2 is x·3².
+        env.assign(u"x"_s, 5);
+        QCOMPARE(eval(u"x(2)"_s), 10.0);
+        QCOMPARE(eval(u"x(3)^2"_s), 45.0);
+        QCOMPARE(eval(u"x(3)!"_s), 30.0);
+        QCOMPARE(eval(u"x (2)"_s), 10.0);
+
+        // Functions of matrices.
+        QCOMPARE(eval(u"det([1 2; 3 4])"_s), -2.0);
+        QCOMPARE(value(u"inv([2 0; 0 4])"_s).source(), u"[0.5, 0; 0, 0.25]"_s);
+        QCOMPARE(eval(u"trace([1 2; 3 4])"_s), 5.0);
+        QCOMPARE(eval(u"rank([1 2; 2 4])"_s), 1.0);
+        QCOMPARE(value(u"rref([1 2 3; 4 5 6])"_s).source(), u"[1, 0, -1; 0, 1, 2]"_s);
+        QCOMPARE(value(u"eig([2 0; 0 3])"_s).source(), u"[2; 3]"_s);
+        const Value eigen = value(u"eig([4 1; 2 3])"_s);
+        QCOMPARE(eigen.size(), 2);
+        QVERIFY(std::fabs(eigen.at(0) - 2) < 1e-12 && std::fabs(eigen.at(1) - 5) < 1e-12);
+        const Value bigger = value(u"eig([2 -1 0; -1 2 -1; 0 -1 2])"_s);
+        QVERIFY(std::fabs(bigger.at(0) - (2 - std::sqrt(2.0))) < 1e-12);
+        const Value general = value(u"eig([1 2 3; 0 4 5; 0 0 6])"_s);
+        QVERIFY(std::fabs(general.at(2) - 6) < 1e-10);
+        QCOMPARE(value(u"eye(2)"_s).source(), u"[1, 0; 0, 1]"_s);
+        QCOMPARE(shape(u"zeros(2, 3)"_s), u"2×3"_s);
+        QCOMPARE(shape(u"ones(3)"_s), u"3×3"_s);
+        QCOMPARE(value(u"size(A)"_s).source(), u"[2, 3]"_s);
+        QCOMPARE(eval(u"size(A, 2)"_s), 3.0);
+        QCOMPARE(eval(u"numel(A)"_s), 6.0);
+        QCOMPARE(eval(u"length(A)"_s), 3.0);
+        QCOMPARE(value(u"reshape(1:6, 2, 3)"_s).source(), u"[1, 3, 5; 2, 4, 6]"_s);
+        QCOMPARE(value(u"diag([1 2])"_s).source(), u"[1, 0; 0, 2]"_s);
+        QCOMPARE(value(u"diag([1 2; 3 4])"_s).source(), u"[1; 4]"_s);
+        QCOMPARE(eval(u"norm([3 0; 0 4])"_s), 4.0);
+        QCOMPARE(value(u"transpose(1:2)"_s).source(), u"[1; 2]"_s);
+        QCOMPARE(value(u"sqrt([4 9; 16 25])"_s).source(), u"[2, 3; 4, 5]"_s);
+        QCOMPARE(eval(u"sum([1 2; 3 4])"_s), 10.0);
+
+        int position = -1;
+        QCOMPARE(errorOf(u"[1 2; 3]"_s), u"Rows need as many columns, not 2 and 1"_s);
+        QCOMPARE(errorOf(u"[[1; 2] 3]"_s), u"Elements of one row need as many rows, not 2 and 1"_s);
+        QCOMPARE(errorOf(u"[1 2; 3 4] * [1 2]"_s), u"The sizes do not fit, 2×2 times 1×2: use .* to multiply "
+                                                   "element by element"_s);
+        QCOMPARE(errorOf(u"[1 2; 3 4] + [1 2]"_s), u"The sizes differ, 2×2 and 1×2"_s);
+        QCOMPARE(errorOf(u"inv([1 2; 2 4])"_s), u"The matrix is singular"_s);
+        QCOMPARE(errorOf(u"det([1 2 3])"_s), u"det needs a square matrix, not 1×3"_s);
+        QCOMPARE(errorOf(u"eig([0 -1; 1 0])"_s), u"The matrix has complex eigenvalues, which reckon cannot show"_s);
+        QCOMPARE(errorOf(u"[1 2; 3 4]^0.5"_s), u"A matrix power needs a whole exponent: use .^ for element by "
+                                              "element"_s);
+        QCOMPARE(errorOf(u"v(5)"_s, &position), u"Index 5 is past the end: v has 4"_s);
+        QCOMPARE(position, 2);
+        QCOMPARE(errorOf(u"v(0)"_s), u"An index is a whole number from 1, not 0"_s);
+        QCOMPARE(errorOf(u"v(1.5)"_s), u"An index is a whole number from 1, not 1.5"_s);
+        QCOMPARE(errorOf(u"A(1, 2, 3)"_s), u"An array takes one index or two, row and column"_s);
+        QCOMPARE(errorOf(u"x(:)"_s), u"x is a number, which has no elements to pick"_s);
+        QCOMPARE(errorOf(u"end"_s), u"Unknown variable end"_s);
     }
 
     void evaluateWithBindsOneName()

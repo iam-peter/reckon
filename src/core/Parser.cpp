@@ -1,6 +1,7 @@
 #include "Environment.h"
 #include "Expression.h"
 #include "Lexer.h"
+#include "Linear.h"
 
 #include <cmath>
 
@@ -46,21 +47,181 @@ struct AssignExpr : Expr
     }
 };
 
-// [a, b, c]: the elements in a row, vectors among them spliced in.
-struct VectorExpr : Expr
+// [a, b; c, d]: rows apart by semicolons, elements by commas or
+// spaces. Arrays among the elements are joined on, side by side in a
+// row and one under the other between rows; empty ones drop out.
+struct MatrixExpr : Expr
 {
-    QList<ExprPtr> elements;
+    QList<QList<ExprPtr>> rows;
     Value evaluate(Environment &env) const override
     {
-        QList<Number> result;
-        for (const ExprPtr &element : elements) {
-            const Value value = element->evaluate(env);
-            if (result.size() + value.size() > MaxVectorSize)
-                throw CalcError{u"The vector is too long"_s, position};
-            for (qsizetype i = 0; i < value.size(); ++i)
-                result.append(value.at(i));
+        // Each row's columns, then the rows stacked.
+        QList<Value> blocks;
+        for (const QList<ExprPtr> &row : rows) {
+            QList<Value> parts;
+            qsizetype height = -1;
+            qsizetype width = 0;
+            for (const ExprPtr &element : row) {
+                const Value value = element->evaluate(env);
+                if (value.isEmpty())
+                    continue;
+                if (height >= 0 && value.rows() != height) {
+                    throw CalcError{u"Elements of one row need as many rows, not %1 and %2"_s.arg(height).arg(
+                                        value.rows()),
+                                    element->position};
+                }
+                height = value.rows();
+                width += value.cols();
+                parts.append(value);
+            }
+            if (parts.isEmpty())
+                continue;
+            if (height * width > MaxVectorSize)
+                throw CalcError{u"The array is too large"_s, position};
+            QList<Number> elements;
+            elements.reserve(height * width);
+            for (const Value &part : std::as_const(parts)) {
+                for (qsizetype i = 0; i < part.size(); ++i)
+                    elements.append(part.at(i));
+            }
+            blocks.append(Value::matrix(height, width, std::move(elements)));
         }
-        return Value::vector(std::move(result));
+        if (blocks.isEmpty())
+            return Value::matrix(rows.size() == 1 && !rows.first().isEmpty() ? 1 : 0, 0, {});
+        const qsizetype width = blocks.first().cols();
+        qsizetype height = 0;
+        for (const Value &block : std::as_const(blocks)) {
+            if (block.cols() != width) {
+                throw CalcError{u"Rows need as many columns, not %1 and %2"_s.arg(width).arg(block.cols()),
+                                position};
+            }
+            height += block.rows();
+        }
+        if (blocks.size() == 1)
+            return blocks.first();
+        QList<Number> elements;
+        elements.reserve(height * width);
+        for (qsizetype c = 0; c < width; ++c) {
+            for (const Value &block : std::as_const(blocks)) {
+                for (qsizetype r = 0; r < block.rows(); ++r)
+                    elements.append(block.at(r, c));
+            }
+        }
+        return Value::matrix(height, width, std::move(elements));
+    }
+};
+
+// v(2), A(1, 2), A(:, 1), v(end), v(v > 0): elements of an array, a
+// variable's or a bracket's. On a number, x(2) is what it always was in
+// reckon, x times 2.
+struct IndexExpr : Expr
+{
+    QString name; // the variable, unless `target` is given
+    ExprPtr target;
+    QList<ExprPtr> arguments; // null for a lone :
+
+    Value subject(Environment &env) const { return target ? target->evaluate(env) : env.variable(name, position); }
+    // x(2) of a number, multiplication: only one argument, not a :.
+    bool canMultiply() const { return !target && arguments.size() == 1 && arguments.first(); }
+
+    Value evaluate(Environment &env) const override
+    {
+        const Value value = subject(env);
+        if (!value.isArray()) {
+            if (!canMultiply())
+                throw CalcError{u"%1 is a number, which has no elements to pick"_s.arg(name), position};
+            const Value factor = arguments.first()->evaluate(env);
+            return elementwise(value, factor, [](Number a, Number b) { return a * b; }, position);
+        }
+        return pick(env, value);
+    }
+
+    Value pick(Environment &env, const Value &value) const
+    {
+        const QString what = target ? u"The array"_s : name;
+        if (arguments.isEmpty() || arguments.size() > 2)
+            throw CalcError{u"An array takes one index or two, row and column"_s, position};
+        // Each argument with `end` as its last place.
+        auto places = [&](int k, qsizetype extent, bool &single, Value *shape) {
+            QList<qsizetype> result;
+            if (!arguments[k]) {
+                for (qsizetype i = 0; i < extent; ++i)
+                    result.append(i);
+                return result;
+            }
+            const Value index = env.evaluateWith(arguments[k], u"end"_s, Number(extent));
+            single = single && !index.isArray();
+            if (shape)
+                *shape = index;
+            if (index.isLogical()) {
+                if (index.size() > extent) {
+                    throw CalcError{u"The mask has %1 elements, more than the %2 it picks from"_s.arg(index.size())
+                                        .arg(extent),
+                                    arguments[k]->position};
+                }
+                for (qsizetype i = 0; i < index.size(); ++i) {
+                    if (index.at(i) != 0)
+                        result.append(i);
+                }
+                return result;
+            }
+            for (qsizetype i = 0; i < index.size(); ++i) {
+                const Number at = index.at(i);
+                if (!(at >= 1) || std::floor(at) != at) {
+                    throw CalcError{u"An index is a whole number from 1, not %1"_s.arg(at), arguments[k]->position};
+                }
+                if (at > Number(extent)) {
+                    throw CalcError{u"Index %1 is past the end: %2 has %3"_s.arg(at).arg(what).arg(extent),
+                                    arguments[k]->position};
+                }
+                result.append(qsizetype(at) - 1);
+            }
+            return result;
+        };
+        bool single = true;
+        if (arguments.size() == 1) {
+            Value shape;
+            const QList<qsizetype> at = places(0, value.size(), single, &shape);
+            QList<Number> elements;
+            elements.reserve(at.size());
+            for (qsizetype i : at)
+                elements.append(value.at(i));
+            if (single && elements.size() == 1)
+                return elements.first();
+            // A(:) is a column; a vector keeps its direction, a matrix
+            // takes the shape of the index.
+            if (!arguments.first() || (!value.isVector() && (shape.isLogical() || !shape.isArray())))
+                return Value::column(std::move(elements));
+            if (value.isVector())
+                return value.rows() == 1 ? Value::vector(std::move(elements)) : Value::column(std::move(elements));
+            return Value::matrix(shape.rows(), shape.cols(), std::move(elements));
+        }
+        const QList<qsizetype> rows = places(0, value.rows(), single, nullptr);
+        const QList<qsizetype> cols = places(1, value.cols(), single, nullptr);
+        QList<Number> elements;
+        elements.reserve(rows.size() * cols.size());
+        for (qsizetype c : cols)
+            for (qsizetype r : rows)
+                elements.append(value.at(r, c));
+        if (single && elements.size() == 1)
+            return elements.first();
+        return Value::matrix(rows.size(), cols.size(), std::move(elements));
+    }
+};
+
+// x(3)^2 and x(3)! mean x·3² and x·3! when x is a number, as they did
+// before arrays could be indexed; with an array they apply to x(3).
+struct IndexOrProductExpr : Expr
+{
+    std::shared_ptr<const IndexExpr> index;
+    ExprPtr indexed; // what applies to x(3)
+    ExprPtr product; // what multiplies x
+    Value evaluate(Environment &env) const override
+    {
+        if (index->subject(env).isArray())
+            return indexed->evaluate(env);
+        return elementwise(index->subject(env), product->evaluate(env), [](Number a, Number b) { return a * b; },
+                           position);
     }
 };
 
@@ -94,7 +255,7 @@ struct RangeExpr : Expr
     }
 };
 
-enum class UnaryOp { Negate, Plus, BitNot, Factorial };
+enum class UnaryOp { Negate, Plus, BitNot, Factorial, Transpose };
 
 struct UnaryExpr : Expr
 {
@@ -103,7 +264,12 @@ struct UnaryExpr : Expr
     Value evaluate(Environment &env) const override
     {
         const Value value = operand->evaluate(env);
-        const bool strict = !value.isVector();
+        if (op == UnaryOp::Transpose)
+            return Linear::transpose(value);
+        // not of a mask flips it.
+        if (op == UnaryOp::BitNot && value.isLogical())
+            return elementwise(value, [](Number x) { return x != 0 ? 0.0 : 1.0; }).logical();
+        const bool strict = !value.isArray();
         return elementwise(value, [this, strict](Number x) -> Number {
             switch (op) {
             case UnaryOp::Negate:
@@ -112,6 +278,8 @@ struct UnaryExpr : Expr
                 return x;
             case UnaryOp::BitNot:
                 return Number(~Environment::toInteger(x, position));
+            case UnaryOp::Transpose:
+                return x;
             case UnaryOp::Factorial:
                 if (x < 0 && std::floor(x) == x) {
                     if (strict)
@@ -126,7 +294,7 @@ struct UnaryExpr : Expr
 };
 
 enum class BinaryOp {
-    Add, Subtract, Multiply, Divide, Power, Modulo, IntDivide,
+    Add, Subtract, Multiply, Divide, LeftDivide, Power, Modulo, IntDivide,
     And, Or, Xor, ShiftLeft, ShiftRight,
     Equal, NotEqual, Less, Greater, LessEqual, GreaterEqual,
 };
@@ -143,19 +311,48 @@ struct BinaryExpr : Expr
     {
         const Value a = left->evaluate(env);
         const Value b = right->evaluate(env);
-        if (a.isVector() && b.isVector() && !elementWise) {
-            // As MATLAB has it: * / ^ of two rows would be matrix algebra.
-            if (op == BinaryOp::Multiply)
-                throw CalcError{u"Use .* to multiply vectors element by element"_s, position};
-            if (op == BinaryOp::Divide)
-                throw CalcError{u"Use ./ to divide vectors element by element"_s, position};
-            if (op == BinaryOp::Power)
-                throw CalcError{u"Use .^ to raise vectors element by element"_s, position};
+        // MATLAB's matrix algebra: * \ / ^ of arrays, which .* ./ .^ do
+        // element by element.
+        if (!elementWise && (a.isArray() || b.isArray())) {
+            if (op == BinaryOp::Multiply && a.isArray() && b.isArray())
+                return Linear::multiply(a, b, position);
+            if (op == BinaryOp::LeftDivide && a.isArray())
+                return Linear::solve(a, b, position);
+            if (op == BinaryOp::Divide && a.isArray() && b.isArray()) {
+                if (!b.isSquare()) {
+                    throw CalcError{a.isVector() && b.isVector() ? u"Use ./ to divide vectors element by element"_s
+                                                                 : u"Use ./ to divide element by element"_s,
+                                    position};
+                }
+                return Linear::divideRight(a, b, position);
+            }
+            if (op == BinaryOp::Power) {
+                if (a.isArray() && b.isArray()) {
+                    throw CalcError{a.isVector() && b.isVector() ? u"Use .^ to raise vectors element by element"_s
+                                                                 : u"Use .^ to raise element by element"_s,
+                                    position};
+                }
+                // A square matrix to a power; a vector, which has none,
+                // element by element.
+                if (a.isSquare() && !b.isArray())
+                    return Linear::power(a, b.at(0), position);
+            }
+        }
+        const bool logical = a.isLogical() || b.isLogical();
+        if (logical && (op == BinaryOp::And || op == BinaryOp::Or || op == BinaryOp::Xor)) {
+            return elementwise(a, b, [this](Number x, Number y) -> Number {
+                       const bool p = x != 0;
+                       const bool q = y != 0;
+                       return op == BinaryOp::And ? p && q : op == BinaryOp::Or ? p || q : p != q;
+                   }, position).logical();
         }
         // A number divided by zero is an error; in a vector it is what
         // IEEE says, Inf or NaN, so 1 ./ x plots where it can.
-        const bool strict = !a.isVector() && !b.isVector();
-        return elementwise(a, b, [this, strict](Number x, Number y) { return apply(x, y, strict); }, position);
+        const bool strict = !a.isArray() && !b.isArray();
+        const Value result =
+            elementwise(a, b, [this, strict](Number x, Number y) { return apply(x, y, strict); }, position);
+        // Comparisons make masks, which pick elements: v(v > 0).
+        return op >= BinaryOp::Equal ? result.logical() : result;
     }
 
     Number apply(Number a, Number b, bool strict) const
@@ -171,6 +368,10 @@ struct BinaryExpr : Expr
             if (b == 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
             return a / b;
+        case BinaryOp::LeftDivide:
+            if (a == 0 && strict)
+                throw CalcError{u"Division by zero"_s, position};
+            return b / a;
         case BinaryOp::Power:
             if (a == 0 && b < 0 && strict)
                 throw CalcError{u"Division by zero"_s, position};
@@ -220,13 +421,15 @@ struct BinaryExpr : Expr
 
 // Recursive descent over the tokens, lowest precedence first:
 // assignment, or, xor, and, equality, comparison, ranges a:b and
-// a:step:b, shifts, + -, * / .* ./ mod div and implicit multiplication,
-// unary - + ~ not, ^ and .^ (right-associative, binding tighter than
-// unary minus on its left but allowing one on its right), then postfix !
-// and the primaries, vectors in brackets among them.
+// a:step:b, shifts, + -, * / \ .* ./ mod div and implicit
+// multiplication, unary - + ~ not, ^ and .^ (right-associative, binding
+// tighter than unary minus on its left but allowing one on its right),
+// then postfix ! and ' (transpose), indexing, and the primaries, arrays
+// in brackets among them.
 //
 // In brackets, as in MATLAB, a space separates elements where it could:
 // [1 2], [a b] and [1 -2] have two elements, [1 - 2] and [2a] one.
+// Semicolons start a new row: [1 2; 3 4].
 class Parser
 {
 public:
@@ -437,15 +640,18 @@ private:
                 op = BinaryOp::Multiply;
             else if (isOperator(u"/"_s) || isOperator(u"./"_s))
                 op = BinaryOp::Divide;
+            else if (isOperator(u"\\"_s))
+                op = BinaryOp::LeftDivide;
             else if (isOperator(u"%"_s) || isOperator(u"mod"_s))
                 op = BinaryOp::Modulo;
             else if (isOperator(u"div"_s))
                 op = BinaryOp::IntDivide;
-            else if (peek().type == Token::Identifier || peek().type == Token::LeftParen) {
+            else if (peek().type == Token::Identifier || peek().type == Token::LeftParen
+                     || peek().type == Token::LeftBracket) {
                 // [a b]: the next element.
                 if (inRow() && spaceBefore())
                     return left;
-                // 2x, 2(3), (1)(2): multiplication without a sign.
+                // 2x, 2(3), (1)(2), 2[1 2]: multiplication without a sign.
                 auto node = std::make_shared<BinaryExpr>();
                 node->position = peek().position;
                 node->op = BinaryOp::Multiply;
@@ -495,20 +701,71 @@ private:
         node->op = BinaryOp::Power;
         node->left = base;
         node->right = unary();
+        if (const auto index = ambiguous(base)) {
+            // x(3)^2 of a number: x·3².
+            auto product = std::make_shared<BinaryExpr>(*node);
+            product->left = index->arguments.first();
+            return choice(index, node, product);
+        }
         return node;
     }
 
     ExprPtr postfix()
     {
         ExprPtr operand = primary();
-        while (isOperator(u"!"_s)) {
+        while (isOperator(u"!"_s) || isOperator(u"'"_s) || isOperator(u".'"_s)) {
             auto node = std::make_shared<UnaryExpr>();
+            node->op = isOperator(u"!"_s) ? UnaryOp::Factorial : UnaryOp::Transpose;
             node->position = take().position;
-            node->op = UnaryOp::Factorial;
             node->operand = operand;
+            if (const auto index = ambiguous(operand)) {
+                // x(3)! of a number: x·3!.
+                auto product = std::make_shared<UnaryExpr>(*node);
+                product->operand = index->arguments.first();
+                operand = choice(index, node, product);
+                continue;
+            }
             operand = node;
         }
         return operand;
+    }
+
+    // x(3) that may yet turn out to be x times 3.
+    static std::shared_ptr<const IndexExpr> ambiguous(const ExprPtr &expr)
+    {
+        auto index = std::dynamic_pointer_cast<const IndexExpr>(expr);
+        return index && index->canMultiply() ? index : nullptr;
+    }
+
+    static ExprPtr choice(const std::shared_ptr<const IndexExpr> &index, ExprPtr indexed, ExprPtr product)
+    {
+        auto node = std::make_shared<IndexOrProductExpr>();
+        node->position = index->position;
+        node->index = index;
+        node->indexed = std::move(indexed);
+        node->product = std::move(product);
+        return node;
+    }
+
+    // ( index, index ) after a name or a bracket, a lone : for all.
+    ExprPtr index(std::shared_ptr<IndexExpr> node)
+    {
+        take(); // (
+        m_rows.append(false);
+        while (true) {
+            if (peek().type == Token::Colon && (peek(1).type == Token::Comma || peek(1).type == Token::RightParen)) {
+                take();
+                node->arguments.append(nullptr);
+            } else {
+                node->arguments.append(expression());
+            }
+            if (peek().type != Token::Comma)
+                break;
+            take();
+        }
+        expect(Token::RightParen, u")"_s);
+        m_rows.removeLast();
+        return node;
     }
 
     ExprPtr primary()
@@ -524,6 +781,12 @@ private:
         case Token::Identifier: {
             take();
             const bool call = peek().type == Token::LeftParen && (!m_isFunction || m_isFunction(token.text));
+            if (!call && peek().type == Token::LeftParen && !spaceBefore()) {
+                auto node = std::make_shared<IndexExpr>();
+                node->position = token.position;
+                node->name = token.text;
+                return index(node);
+            }
             if (!call) {
                 auto node = std::make_shared<VariableExpr>();
                 node->position = token.position;
@@ -557,8 +820,17 @@ private:
             m_rows.removeLast();
             return inner;
         }
-        case Token::LeftBracket:
-            return vector();
+        case Token::LeftBracket: {
+            ExprPtr array = matrix();
+            if (peek().type == Token::LeftParen && !spaceBefore()) {
+                // [10 20 30](2): a bracket indexed, as a variable is.
+                auto node = std::make_shared<IndexExpr>();
+                node->position = array->position;
+                node->target = array;
+                return index(node);
+            }
+            return array;
+        }
         case Token::End:
             throw CalcError{u"Expression is incomplete"_s, token.position};
         default:
@@ -566,21 +838,26 @@ private:
         }
     }
 
-    // [1, 2 3]: elements after commas, or after spaces.
-    ExprPtr vector()
+    // [1, 2 3; 4 5 6]: elements after commas or spaces, rows after
+    // semicolons.
+    ExprPtr matrix()
     {
-        auto node = std::make_shared<VectorExpr>();
+        auto node = std::make_shared<MatrixExpr>();
         node->position = take().position;
         m_rows.append(true);
+        node->rows.append(QList<ExprPtr>());
         while (peek().type != Token::RightBracket) {
-            node->elements.append(expression());
+            if (peek().type == Token::Semicolon) {
+                take();
+                node->rows.append(QList<ExprPtr>());
+                continue;
+            }
+            node->rows.last().append(expression());
             if (peek().type == Token::Comma) {
                 take();
-                if (peek().type == Token::RightBracket)
+                if (peek().type == Token::RightBracket || peek().type == Token::Semicolon)
                     throw CalcError{u"Element expected"_s, peek().position};
-            } else if (peek().type == Token::Semicolon) {
-                throw CalcError{u"Vectors are rows: separate elements with commas or spaces"_s, peek().position};
-            } else if (peek().type != Token::RightBracket && !spaceBefore()) {
+            } else if (peek().type != Token::RightBracket && peek().type != Token::Semicolon && !spaceBefore()) {
                 if (peek().type == Token::End)
                     throw CalcError{u"Expected ]"_s, peek().position};
                 throw CalcError{u"Unexpected %1"_s.arg(describe(peek())), peek().position};

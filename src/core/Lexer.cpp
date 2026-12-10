@@ -179,7 +179,7 @@ QList<Token> tokenize(const QString &s, bool lenient)
         }
         // Two-character operators before the one-character ones they start with.
         static const QStringList twoChar = {u"**"_s, u"<<"_s, u">>"_s, u"<="_s, u">="_s, u"=="_s, u"!="_s,
-                                            u".*"_s, u"./"_s, u".^"_s};
+                                            u".*"_s, u"./"_s, u".^"_s, u".'"_s};
         const QString pair = s.mid(i, 2);
         if (pair.size() == 2 && twoChar.contains(pair)) {
             token.type = Token::Operator;
@@ -217,7 +217,7 @@ QList<Token> tokenize(const QString &s, bool lenient)
             token.type = Token::Assign;
             break;
         case u'+': case u'-': case u'*': case u'/': case u'^': case u'%': case u'!':
-        case u'&': case u'|': case u'~': case u'<': case u'>':
+        case u'&': case u'|': case u'~': case u'<': case u'>': case u'\\': case u'\'':
             token.type = Token::Operator;
             break;
         case u'×': // ×
