@@ -40,6 +40,10 @@ target_link_libraries(reckon_core PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Networ
 
 # UI: QML and the custom items, as a library so the UI smoke test can load it.
 set_source_files_properties(qml/AppSettings.qml qml/Icons.qml qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+# The controls' style and the themes, taken unchanged from igitt
+# (IgittStyle, see style/ and docs/THEMES.md).
+add_subdirectory(style)
+
 qt_add_library(reckon_ui STATIC)
 qt_add_qml_module(reckon_ui
     URI Reckon
@@ -69,6 +73,7 @@ qt_add_qml_module(reckon_ui
         qml/ScriptPane.qml
         qml/SettingsDialog.qml
         qml/AboutDialog.qml
+        qml/BoundedScrollView.qml
         qml/ModalDialog.qml
         qml/SplitterHandle.qml
         qml/PanelHeader.qml
@@ -135,6 +140,8 @@ target_include_directories(reckon_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ui)
 target_link_libraries(reckon_ui PUBLIC
     reckon_core
     reckon_coreplugin
+    igitt_style
+    igitt_styleplugin
     Qt6::Gui
     Qt6::Quick
     Qt6::QuickControls2

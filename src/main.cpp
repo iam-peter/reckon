@@ -9,6 +9,7 @@
 
 Q_IMPORT_QML_PLUGIN(Reckon_CorePlugin)
 Q_IMPORT_QML_PLUGIN(ReckonPlugin)
+Q_IMPORT_QML_PLUGIN(IgittStylePlugin)
 
 int main(int argc, char *argv[])
 {
@@ -21,7 +22,10 @@ int main(int argc, char *argv[])
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/Reckon/logo/reckon.svg")));
     // Wayland shows the icon of the desktop file this names.
     QGuiApplication::setDesktopFileName(QStringLiteral("reckon"));
-    QQuickStyle::setStyle(QStringLiteral("Fusion"));
+    // igitt's style, as cache and the Trainingsplaner have it, its colors
+    // from the theme in use; what it leaves out comes from Basic.
+    QQuickStyle::setStyle(QStringLiteral("IgittStyle"));
+    QQuickStyle::setFallbackStyle(QStringLiteral("Basic"));
     Fonts::registerBundled();
 
     QCommandLineParser parser;

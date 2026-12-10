@@ -1,34 +1,38 @@
 pragma Singleton
 
 import QtQuick
+import IgittStyle as Styles
 
-// Colors of the display and the editor, for a light or a dark palette.
+// Reckon's colors, by what they are for, from the roles of the theme in
+// use (see docs/THEMES.md), so that every theme colors the display, the
+// editor and the graphs as it colors the controls.
 QtObject {
     id: theme
 
-    readonly property SystemPalette system: SystemPalette {}
-    readonly property bool dark: system.window.hslLightness < 0.5
+    readonly property var roles: Styles.TokenInterface.semantics
+    readonly property bool dark: Styles.TokenInterface.dark
 
     // The display: what was typed, what came of it, and what went wrong.
-    readonly property color expression: dark ? "#b8bcc4" : "#5a5f66"
-    readonly property color result: dark ? "#e8ecf2" : "#1f2328"
-    readonly property color error: dark ? "#ff7b72" : "#d1242f"
-    readonly property color separator: dark ? "#33ffffff" : "#1f000000"
-    readonly property color preview: dark ? "#8b949e" : "#6e7781"
+    readonly property color expression: roles.text_muted
+    readonly property color result: roles.text_default
+    readonly property color error: roles.danger_default
+    readonly property color separator: roles.stroke_subtle
+    readonly property color preview: roles.text_muted
 
-    // Syntax colors of the editor.
-    readonly property color number: dark ? "#79c0ff" : "#0550ae"
-    readonly property color functionColor: dark ? "#d2a8ff" : "#8250df"
-    readonly property color variable: dark ? "#7ee787" : "#116329"
-    readonly property color operator: dark ? "#a5a5a5" : "#6e6e6e"
+    // Syntax colors of the editor: numbers and text, functions,
+    // variables, and operators with the block words.
+    readonly property color number: roles.syntax_number
+    readonly property color text: roles.syntax_string
+    readonly property color functionColor: roles.syntax_function
+    readonly property color variable: roles.syntax_preprocessor
+    readonly property color operator: roles.syntax_comment
 
-    // The graph.
-    readonly property color graphBackground: dark ? "#1c1f24" : "#ffffff"
-    readonly property color graphGrid: dark ? "#2e333b" : "#e4e4e4"
-    readonly property color graphAxis: dark ? "#c9ced6" : "#404040"
-    readonly property list<color> curves: [
-        "#e4572e", "#1b7ced", "#2a9d3f", "#d6008f", "#f28c00", "#7d3cc6", "#00a3a3", "#8c6d1f"
-    ]
+    // The graph: its paper, its grid and axes, and the curves one after
+    // the other in the colors of the theme's lanes.
+    readonly property color graphBackground: roles.background_elevated
+    readonly property color graphGrid: roles.stroke_subtle
+    readonly property color graphAxis: roles.text_muted
+    readonly property list<color> curves: roles.graph_lanes
 
     function curveColor(index: int): color {
         return curves[index % curves.length]

@@ -524,6 +524,7 @@ ApplicationWindow {
 
     SettingsDialog {
         id: settingsDialog
+        objectName: "settingsDialog"
     }
 
     AboutDialog {

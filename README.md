@@ -245,6 +245,17 @@ in doubles. Settings → Settings… also turns the result
 while typing, the completion and the coloring on or off, picks the
 fonts, and decides whether the last session comes back at startup.
 
+### Themes
+
+Reckon looks like igitt, Cache and the Trainingsplaner, whose controls'
+style it shares, and takes its colors from a theme: Light, Dark, Dracula,
+Alucard and the four Catppuccin flavors come with it. Settings →
+Settings… → Theme picks one, or System for Light or Dark as the system
+is. The display, the expression's colors, graphs and the Algebra view
+follow the theme as the controls do. Themes of your own are JSON files
+in Reckon's theme folder, read again as soon as they change; see
+[docs/THEMES.md](docs/THEMES.md).
+
 ### Sessions
 
 The history, variables and functions are saved when Reckon closes and are
@@ -527,6 +538,10 @@ with the release's version, and fills the stable channel.
   legend's `SeriesSwatch`, the `ColorBar` and `AlgebraView`, which draws
   vectors and matrices; `ExpressionHighlighter` for the expression line;
   `Clipboard`, `Fonts`.
+- `src/style` — the Qt Quick Controls style and its themes, taken
+  unchanged from [igitt](https://github.com/iam-peter/igitt) (QML module
+  `IgittStyle`); `Theme.qml` in `src/qml` names the roles Reckon's own
+  items use.
 - `src/qml` — the window (`Main`) with its tabs: the calculator's
   `Display` with its `MatrixGrid`, `Editor` with its completer and
   `Keypad`, the `GraphPane`, the `ScriptPane` with an `AxesView` per
@@ -550,8 +565,12 @@ with the release's version, and fills the stable channel.
 - Fonts: [Inter](https://rsms.me/inter/) and
   [JetBrains Mono](https://www.jetbrains.com/lp/mono/), SIL Open Font
   License (`src/fonts/`).
+- Themes: the palettes of [Dracula](https://draculatheme.com) and
+  [Catppuccin](https://catppuccin.com), MIT license; the controls' style,
+  igitt's, started out after [shadcn/ui](https://ui.shadcn.com), MIT
+  license.
 
 ## License
 
-Reckon is released under the MIT license; see `LICENSE`. The icons and
-fonts keep their own licenses.
+Reckon is released under the MIT license; see `LICENSE`. The third-party
+assets above keep their own licenses.

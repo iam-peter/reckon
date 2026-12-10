@@ -53,8 +53,10 @@ void ExpressionHighlighter::highlightBlock(const QString &text)
         QTextCharFormat format;
         switch (token.type) {
         case Token::Number:
-        case Token::String:
             format.setForeground(m_numberColor);
+            break;
+        case Token::String:
+            format.setForeground(m_stringColor);
             break;
         case Token::Identifier:
             // for, if, end: the words of blocks.

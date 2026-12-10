@@ -27,6 +27,7 @@
 
 Q_IMPORT_QML_PLUGIN(Reckon_CorePlugin)
 Q_IMPORT_QML_PLUGIN(ReckonPlugin)
+Q_IMPORT_QML_PLUGIN(IgittStylePlugin)
 
 using namespace Qt::StringLiterals;
 
@@ -76,7 +77,10 @@ private slots:
         QSettings().clear();
         if (qEnvironmentVariableIsEmpty("RECKON_TEST_DEFAULT_RHI"))
             QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
-        QQuickStyle::setStyle(u"Fusion"_s);
+        if (const QString theme = qEnvironmentVariable("RECKON_TEST_THEME"); !theme.isEmpty())
+            QSettings().setValue(u"appearance/theme"_s, theme);
+        QQuickStyle::setStyle(u"IgittStyle"_s);
+        QQuickStyle::setFallbackStyle(u"Basic"_s);
         Fonts::registerBundled();
         QSettings settings;
         settings.setValue(u"view/page"_s, 0);
@@ -453,6 +457,10 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(graphPane, "addCurve", Q_ARG(QString, u"f(x)"_s), Q_ARG(QString, QString())));
         type(window, u"2 ans"_s);
         QTRY_COMPARE(preview->property("text").toString(), u"10.666666666666666666666666666666666666666666666667"_s);
+        // The preview line takes room from the display, which keeps its
+        // last entry in view.
+        QVERIFY(QQuickTest::qWaitForPolish(window));
+        QTRY_VERIFY(window->findChild<QQuickItem *>(u"display"_s)->property("atYEnd").toBool());
         screenshot(window, u"main"_s);
         QTest::keyClick(window, Qt::Key_Escape);
 
@@ -755,6 +763,9 @@ private slots:
         // what depends on it, and the editor takes over again.
         auto *display = window->findChild<QQuickItem *>(u"display"_s);
         QVERIFY(display);
+        // Typed first: the preview it brings moves the display.
+        type(window, u"10 + "_s);
+        QTest::qWait(50);
         QVERIFY(QMetaObject::invokeMethod(display, "positionViewAtBeginning"));
         QQuickItem *first = nullptr;
         QTRY_VERIFY(QMetaObject::invokeMethod(display, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, first),
@@ -770,7 +781,6 @@ private slots:
         }
         QVERIFY(expressionText);
         QVERIFY(resultText);
-        type(window, u"10 + "_s);
         QTest::mouseClick(window, Qt::LeftButton, {}, resultText->mapToScene({resultText->width() - 4, 6}).toPoint());
         // A click on a result binds to it by name.
         QTRY_COMPARE(editor->property("text").toString(), u"10 + $1"_s);
@@ -1124,6 +1134,34 @@ private slots:
         // Wherever the list was, the new entry comes into view.
         QTRY_VERIFY(outputs->mapToScene({0, 0}).y() > 0
                     && outputs->mapToScene({0, outputs->height()}).y() < window->height() - 100);
+
+        // Settings pick the theme, which recolors reckon's own items too.
+        QObject *settingsDialog = window->findChild<QObject *>(u"settingsDialog"_s);
+        QVERIFY(settingsDialog);
+        QVERIFY(QMetaObject::invokeMethod(settingsDialog, "open"));
+        QTRY_VERIFY(settingsDialog->property("opened").toBool());
+        QObject *themeSetting = settingsDialog->findChild<QObject *>(u"themeSetting"_s);
+        QVERIFY(themeSetting);
+        QTRY_COMPARE(themeSetting->property("count").toInt(), 9);
+        // System, unless RECKON_TEST_THEME picked one.
+        const QString startTheme = qEnvironmentVariable("RECKON_TEST_THEME", u"system"_s);
+        QCOMPARE(themeSetting->property("currentValue").toString(), startTheme);
+        const int startIndex = themeSetting->property("currentIndex").toInt();
+        QObject *theme = engine.singletonInstance<QObject *>("Reckon", "Theme");
+        QVERIFY(theme);
+        const QColor startResult = theme->property("result").value<QColor>();
+        int themeIndex = -1;
+        QVERIFY(QMetaObject::invokeMethod(themeSetting, "indexOfValue", Q_RETURN_ARG(int, themeIndex),
+                                          Q_ARG(QVariant, u"dracula"_s)));
+        QVERIFY(themeIndex > 0);
+        themeSetting->setProperty("currentIndex", themeIndex);
+        QVERIFY(QMetaObject::invokeMethod(themeSetting, "activated", Q_ARG(int, themeIndex)));
+        QTRY_VERIFY(theme->property("dark").toBool());
+        QTRY_VERIFY(theme->property("result").value<QColor>() != startResult);
+        themeSetting->setProperty("currentIndex", startIndex);
+        QVERIFY(QMetaObject::invokeMethod(themeSetting, "activated", Q_ARG(int, startIndex)));
+        QTRY_COMPARE(theme->property("result").value<QColor>(), startResult);
+        QVERIFY(QMetaObject::invokeMethod(settingsDialog, "close"));
 
         window->close();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.isEmpty() ? QString() : warnings.first().toString()));

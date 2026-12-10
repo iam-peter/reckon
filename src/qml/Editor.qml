@@ -8,6 +8,7 @@ import Reckon.Core
 // The expression line: syntax colored, with Up and Down through earlier
 // expressions and a completer for function and variable names.
 Control {
+    hoverEnabled: true
     id: editor
 
     required property Calculator calculator
@@ -116,19 +117,19 @@ Control {
     }
 
     background: Rectangle {
-        color: editor.palette.base
-        border.color: input.activeFocus ? editor.palette.highlight : editor.palette.mid
+        color: editor.hovered && !input.activeFocus ? Theme.roles.field_hover : Theme.roles.field_default
+        border.color: input.activeFocus ? Theme.roles.stroke_focus : Theme.roles.stroke_field
         border.width: 1
-        radius: 3
+        radius: 4
     }
 
     contentItem: TextEdit {
         id: input
 
         font: editor.font
-        color: editor.palette.text
-        selectionColor: editor.palette.highlight
-        selectedTextColor: editor.palette.highlightedText
+        color: Theme.roles.text_default
+        selectionColor: Theme.roles.primary_default
+        selectedTextColor: Theme.roles.text_on_primary
         selectByMouse: true
         wrapMode: TextEdit.NoWrap
         textFormat: TextEdit.PlainText
@@ -139,6 +140,7 @@ Control {
             calculator: editor.calculator
             enabled: editor.highlight
             numberColor: Theme.number
+            stringColor: Theme.text
             functionColor: Theme.functionColor
             variableColor: Theme.variable
             operatorColor: Theme.operator
@@ -212,12 +214,12 @@ Control {
                     Label {
                         text: completionRow.modelData.text
                         font: editor.font
-                        color: completionRow.highlighted ? completionRow.palette.highlightedText : completionRow.palette.text
+                        color: Theme.roles.text_default
                     }
                     Label {
                         text: completionRow.modelData.detail
                         elide: Text.ElideRight
-                        color: completionRow.highlighted ? completionRow.palette.highlightedText : Theme.preview
+                        color: Theme.preview
                         width: completionRow.width - x - 20
                     }
                 }

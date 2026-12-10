@@ -1,25 +1,28 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.impl
 import Reckon
+import IgittStyle as Styles
 
-// A Lucide icon on its own, tinted to `color`. Drawn by a disabled button,
-// so it never takes clicks and works with every renderer.
-ToolButton {
+// A Lucide icon on its own, tinted to `color`. An image only: it never
+// takes clicks or hover, so put it in an item that should.
+Item {
     id: icon
 
     required property string name
-    property color color: Window.window ? Window.window.palette.text : "black"
+    property color color: Styles.TokenInterface.semantics.text_default
     property int size: 16
 
-    enabled: false
-    focusPolicy: Qt.NoFocus
-    padding: 0
-    background: null
-    display: AbstractButton.IconOnly
-    icon.source: Icons.source(name)
-    icon.color: color
-    icon.width: size
-    icon.height: size
     implicitWidth: size
     implicitHeight: size
+
+    IconImage {
+        anchors.centerIn: parent
+        width: icon.size
+        height: icon.size
+        source: Icons.source(icon.name)
+        sourceSize.width: icon.size
+        sourceSize.height: icon.size
+        color: icon.color
+        fillMode: Image.PreserveAspectFit
+    }
 }

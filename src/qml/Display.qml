@@ -41,8 +41,13 @@ ListView {
         Qt.callLater(() => display.positionViewAtEnd())
     }
 
+    // Wherever it was moved to, by hand or by a call; a change of height
+    // moves nothing, so it follows the end through those.
+    onContentYChanged: if (!moving) followEnd = atYEnd
     onMovementEnded: followEnd = atYEnd
     onContentHeightChanged: if (followEnd && !editing) Qt.callLater(() => display.positionViewAtEnd())
+    // As the preview line comes and goes above the editor, say.
+    onHeightChanged: if (followEnd && !editing) positionViewAtEnd()
 
     // Entries made on another tab, the Algebra one say, come into view
     // on coming back.
@@ -120,14 +125,14 @@ ListView {
         Rectangle {
             id: highlight
             anchors.fill: parent
-            color: display.palette.highlight
+            color: Theme.roles.primary_default
             opacity: row.editing ? 0.1 : row.hovered ? 0.06 : 0
         }
 
         Rectangle {
             id: flashRect
             anchors.fill: parent
-            color: display.palette.highlight
+            color: Theme.roles.info_default
             opacity: 0
             SequentialAnimation {
                 id: flash
@@ -200,15 +205,18 @@ ListView {
                 font: display.monoFont
                 color: Theme.result
                 wrapMode: TextEdit.WrapAnywhere
-                padding: 0
+                topPadding: 0
+                bottomPadding: 0
+                leftPadding: 0
+                rightPadding: 0
                 leftInset: -4
                 rightInset: -4
                 topInset: -2
                 bottomInset: -2
                 selectByMouse: true
                 background: Rectangle {
-                    color: display.palette.base
-                    border.color: display.palette.highlight
+                    color: Theme.roles.field_default
+                    border.color: Theme.roles.stroke_focus
                     radius: 3
                 }
 

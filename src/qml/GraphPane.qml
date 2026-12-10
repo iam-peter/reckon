@@ -417,9 +417,10 @@ ColumnLayout {
 
             readonly property int columnWidth: 104
             // Never more than 40% of the pane: the graph comes first, and
-            // more columns scroll sideways.
+            // more columns scroll sideways. At least enough for the start
+            // and the step to show, pi/8 say, in the style's padded fields.
             readonly property int panelWidth: Math.max(Math.min(columnWidth * (columns.length + 1) + 16, 420,
-                                                                pane.width * 0.4), 220)
+                                                                pane.width * 0.4), 264)
             readonly property var table: {
                 graph.revision
                 return AppSettings.graph.showTable
