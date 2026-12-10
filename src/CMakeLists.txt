@@ -15,6 +15,7 @@ qt_add_qml_module(reckon_core
         core/Models.h core/Models.cpp
         core/Calculator.h core/Calculator.cpp
         core/Worksheet.h core/Worksheet.cpp
+        core/Figure.h core/Figure.cpp
         core/ScriptEngine.h core/ScriptEngine.cpp
         core/ScriptLibrary.h core/ScriptLibrary.cpp
 )
@@ -23,7 +24,8 @@ target_include_directories(reckon_core
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core
 )
-target_link_libraries(reckon_core PUBLIC Qt6::Core Qt6::Qml)
+# Gui for QColor, which reads the colors scripts plot with.
+target_link_libraries(reckon_core PUBLIC Qt6::Core Qt6::Gui Qt6::Qml)
 
 # UI: QML and the custom items, as a library so the UI smoke test can load it.
 set_source_files_properties(qml/AppSettings.qml qml/Icons.qml qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -57,6 +59,8 @@ qt_add_qml_module(reckon_ui
         qml/PanelHeader.qml
     SOURCES
         ui/GraphView.h ui/GraphView.cpp
+        ui/PlotStyle.h ui/PlotStyle.cpp
+        ui/SeriesSwatch.h ui/SeriesSwatch.cpp
         ui/ExpressionHighlighter.h ui/ExpressionHighlighter.cpp
         ui/Clipboard.h
         ui/Fonts.h ui/Fonts.cpp

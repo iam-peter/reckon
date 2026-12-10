@@ -7,9 +7,10 @@ import Reckon
 import Reckon.Core
 
 // JavaScript against the calculator: a library of scripts kept as files,
-// an editor for the current one, and what running it gave: the curves it
-// plotted, in a graph of their own that each run starts afresh, and the
-// output. The curves can go to the Graph tab from there.
+// an editor for the current one, and what running it gave: the figure it
+// plotted, the MATLAB way, in a graph of its own that each run starts
+// afresh, and the output. Curves of expressions can go to the Graph tab
+// from there.
 ColumnLayout {
     id: pane
 
@@ -21,10 +22,17 @@ ColumnLayout {
     property alias library: library
     property string current: ""
     property alias graph: scriptGraph
-    // The last run's curves, each with its color.
-    readonly property var curves: calculator.script.plots.map((plot, i) => ({
-        expression: plot.expression,
-        color: plot.color !== "" ? plot.color : String(Theme.curveColor(i)),
+    readonly property Figure figure: calculator.script.figure
+    // The figure's series, each with its color, the palette's where the
+    // script gave none.
+    readonly property var entries: figure.entries.map((entry, i) => Object.assign({}, entry, {
+        color: entry.color !== "" ? entry.color : String(Theme.curveColor(i)),
+        error: scriptGraph.errors[i] ?? "",
+    }))
+    // The curves of expressions, which the Graph tab can take.
+    readonly property var curves: entries.filter(entry => !entry.isData).map(entry => ({
+        expression: entry.expression,
+        color: entry.color,
         visible: true,
     }))
 
@@ -43,13 +51,17 @@ ColumnLayout {
 //   calc.run("x = 5")            evaluates it into the history
 //   calc.get("x"), calc.set("x", 1), calc.has("x"), calc.ans
 //   calc.define("name", fn)      makes name(...) call fn in expressions
-//   calc.plot("sin(x)", "red")   draws under the script
-//   calc.clearPlots()            takes the curves away again
 //   calc.format(1 / 3)           formats a number like a result
 //   calc.history()               the expressions and results so far
-// print(...) writes to the output. Each run starts with no curves; the
-// chart button copies them to the Graph tab. A script named "startup" runs when
-// Reckon starts, a good place for functions used often.
+// print(...) writes to the output.
+//
+// Plotting works as in MATLAB and draws under the script:
+//   plot(x, y, "r--o"), fplot("sin(x)", [0, 2 * pi]), linspace(0, 1, 50)
+//   hold("on"), title, xlabel, ylabel, legend, grid, axis, xlim, ylim
+//   semilogx, semilogy, loglog, and figure() to start over
+// Each run starts with an empty figure; the chart button copies its
+// curves of expressions to the Graph tab. A script named "startup" runs
+// when Reckon starts, a good place for functions used often.
 
 calc.define("cube", x => x * x * x)
 calc.define("hyp", (a, b) => Math.sqrt(a * a + b * b))
@@ -58,8 +70,15 @@ calc.define("sumsq", (...v) => v.reduce((s, x) => s + x * x, 0))
 print("cube(3) =", calc.eval("cube(3)"))
 print("hyp(3, 4) =", calc.eval("hyp(3, 4)"))
 
-calc.plot("cube(x) / 20")
-calc.plot("sin(x) * 4", "#1b7ced")
+fplot("cube(x) / 20")
+hold("on")
+fplot("sin(x) * 4", "--")
+const t = linspace(-4, 4, 17)
+plot(t, t.map(v => 4 * Math.cos(v)), "o", "DisplayName", "4 cos(t)")
+title("Curves and data")
+xlabel("x")
+ylabel("y")
+legend()
 `
 
     function load(name: string) {
@@ -241,8 +260,8 @@ calc.plot("sin(x) * 4", "#1b7ced")
         // Only there when the run plotted.
         ColumnLayout {
             id: graphSection
-            visible: pane.curves.length > 0
-            SplitView.preferredHeight: 240
+            visible: pane.figure.count > 0
+            SplitView.preferredHeight: 260
             SplitView.minimumHeight: 120
             spacing: 2
 
@@ -255,57 +274,110 @@ calc.plot("sin(x) * 4", "#1b7ced")
                 IconButton {
                     objectName: "copyToGraph"
                     iconName: "chart-line"
-                    tip: qsTr("Copy the curves to the Graph tab")
+                    tip: qsTr("Copy the curves of expressions to the Graph tab")
+                    enabled: pane.curves.length > 0
                     onClicked: pane.copyToGraphRequested(pane.curves)
                 }
             }
 
-            // Which color is which curve, and what is wrong with one.
+            Label {
+                objectName: "figureTitle"
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                Layout.rightMargin: 8
+                visible: text !== ""
+                text: pane.figure.title
+                font.pointSize: pane.uiFont.pointSize + 1
+                font.bold: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+            }
+
+            // Which line is which series, once the script asked for a
+            // legend; what is wrong with a curve shows anyway. calc.plot's
+            // curves have their expressions shown, as they always had.
             Flow {
+                objectName: "figureLegend"
                 Layout.fillWidth: true
                 Layout.leftMargin: 8
                 Layout.rightMargin: 8
                 spacing: 12
 
                 Repeater {
-                    model: pane.curves
+                    model: pane.entries
                     delegate: Row {
                         id: legendItem
                         required property var modelData
-                        required property int index
-                        readonly property string error: scriptGraph.errors[index] ?? ""
+                        visible: modelData.error !== ""
+                                 || (pane.figure.legend ? modelData.inLegend : !pane.figure.fitted)
                         spacing: 5
-                        Rectangle {
+                        SeriesSwatch {
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 10
-                            height: 10
-                            radius: 5
                             color: legendItem.modelData.color
+                            lineStyle: legendItem.modelData.lineStyle
+                            lineWidth: legendItem.modelData.lineWidth
+                            marker: legendItem.modelData.marker
+                            markerSize: legendItem.modelData.markerSize
+                            markerEdge: legendItem.modelData.markerEdge
+                            markerFace: legendItem.modelData.markerFace
+                            background: Theme.graphBackground
+                            fallback: Theme.graphAxis
                         }
                         Label {
-                            text: legendItem.error !== ""
-                                  ? `${legendItem.modelData.expression}: ${legendItem.error}`
-                                  : legendItem.modelData.expression
-                            font: pane.monoFont
-                            color: legendItem.error !== "" ? Theme.error : Theme.expression
+                            text: legendItem.modelData.error !== ""
+                                  ? `${legendItem.modelData.label}: ${legendItem.modelData.error}`
+                                  : legendItem.modelData.label
+                            font: legendItem.modelData.isData ? pane.uiFont : pane.monoFont
+                            color: legendItem.modelData.error !== "" ? Theme.error : Theme.expression
                         }
                     }
                 }
             }
 
-            GraphView {
-                id: scriptGraph
-                objectName: "scriptGraph"
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                calculator: pane.calculator
-                curves: pane.curves
-                showGrid: AppSettings.graph.showGrid
-                backgroundColor: Theme.graphBackground
-                gridColor: Theme.graphGrid
-                axisColor: Theme.graphAxis
-                textColor: Theme.graphAxis
-                font: pane.uiFont
+                spacing: 2
+
+                // The y label, read upwards.
+                Item {
+                    visible: pane.figure.yLabel !== ""
+                    Layout.fillHeight: true
+                    implicitWidth: yLabel.implicitHeight + 4
+                    Label {
+                        id: yLabel
+                        objectName: "figureYLabel"
+                        anchors.centerIn: parent
+                        rotation: -90
+                        text: pane.figure.yLabel
+                        color: Theme.graphAxis
+                    }
+                }
+
+                GraphView {
+                    id: scriptGraph
+                    objectName: "scriptGraph"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    calculator: pane.calculator
+                    figure: pane.figure
+                    seriesColors: Theme.curves
+                    showGrid: pane.figure.grid < 0 ? AppSettings.graph.showGrid : pane.figure.grid === 1
+                    backgroundColor: Theme.graphBackground
+                    gridColor: Theme.graphGrid
+                    axisColor: Theme.graphAxis
+                    textColor: Theme.graphAxis
+                    font: pane.uiFont
+                }
+            }
+
+            Label {
+                objectName: "figureXLabel"
+                Layout.fillWidth: true
+                visible: text !== ""
+                text: pane.figure.xLabel
+                color: Theme.graphAxis
+                horizontalAlignment: Text.AlignHCenter
             }
         }
 

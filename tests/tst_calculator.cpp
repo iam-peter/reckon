@@ -1,4 +1,5 @@
 #include "core/Calculator.h"
+#include "core/Figure.h"
 #include "core/ScriptEngine.h"
 #include "core/ScriptLibrary.h"
 
@@ -646,23 +647,161 @@ private slots:
     {
         Calculator calc;
         ScriptEngine *script = calc.script();
-        QSignalSpy changed(script, &ScriptEngine::plotsChanged);
+        Figure *figure = script->figure();
+        QSignalSpy changed(figure, &Figure::changed);
         QVERIFY(script->run(u"calc.plot('sin(x)', 'red'); calc.plot('x^2')"_s));
-        QCOMPARE(changed.count(), 2);
-        QVariantList plots = script->plots();
-        QCOMPARE(plots.size(), 2);
-        QCOMPARE(plots[0].toMap().value(u"expression"_s).toString(), u"sin(x)"_s);
-        QCOMPARE(plots[0].toMap().value(u"color"_s).toString(), u"red"_s);
-        QCOMPARE(plots[1].toMap().value(u"color"_s).toString(), QString());
+        QCOMPARE(changed.count(), 3);
+        QCOMPARE(figure->count(), 2);
+        QCOMPARE(figure->series()[0].expression, u"sin(x)"_s);
+        QCOMPARE(figure->series()[0].color, u"red"_s);
+        QCOMPARE(figure->series()[1].color, QString());
+        // calc.plot keeps the standard view.
+        QVERIFY(!figure->fitted());
         // Each run starts with no curves, and clearPlots() takes them away.
         QVERIFY(script->run(u"calc.plot('cos(x)')"_s));
-        plots = script->plots();
-        QCOMPARE(plots.size(), 1);
-        QCOMPARE(plots[0].toMap().value(u"expression"_s).toString(), u"cos(x)"_s);
+        QCOMPARE(figure->count(), 1);
+        QCOMPARE(figure->series()[0].expression, u"cos(x)"_s);
         QVERIFY(script->run(u"calc.plot('1'); calc.clearPlots(); calc.plot('2')"_s));
-        QCOMPARE(script->plots().size(), 1);
+        QCOMPARE(figure->count(), 1);
         QVERIFY(script->run(u"print('no curves')"_s));
-        QCOMPARE(script->plots().size(), 0);
+        QCOMPARE(figure->count(), 0);
+    }
+
+    void matlabPlotting()
+    {
+        Calculator calc;
+        ScriptEngine *script = calc.script();
+        Figure *figure = script->figure();
+        auto run = [&](const QString &code) {
+            const bool ok = script->run(code);
+            if (!ok)
+                qWarning().noquote() << script->output();
+            return ok;
+        };
+
+        // plot(y) counts x from 1; plot(x, y, spec) takes MATLAB's line specs.
+        QVERIFY(run(u"plot([3, 1, 2])"_s));
+        QCOMPARE(figure->count(), 1);
+        QCOMPARE(figure->series()[0].points, (QList<QPointF>{{1, 3}, {2, 1}, {3, 2}}));
+        QVERIFY(figure->series()[0].isData);
+        QVERIFY(figure->fitted());
+        QVERIFY(run(u"plot([1, 2], [3, 4], 'r--o', [1, 2], [5, 6], 'k:')"_s));
+        QCOMPARE(figure->count(), 2);
+        const Figure::Series &first = figure->series()[0];
+        QCOMPARE(first.color, u"#ff0000"_s);
+        QCOMPARE(first.lineStyle, u"--"_s);
+        QCOMPARE(first.marker, u"o"_s);
+        QCOMPARE(figure->series()[1].color, u"#000000"_s);
+        QCOMPARE(figure->series()[1].lineStyle, u":"_s);
+        // A marker alone draws no line, and a spec without color keeps the palette's.
+        QVERIFY(run(u"plot([1, 2], [3, 4], 'x')"_s));
+        QCOMPARE(figure->series()[0].lineStyle, u"none"_s);
+        QCOMPARE(figure->series()[0].color, QString());
+        // Name-value pairs apply to every series of the call.
+        QVERIFY(run(u"plot([1, 2], [[1, 2], [3, 4]], 'LineWidth', 3, 'Color', [0, 0.5, 1], "
+                    "'Marker', 'square', 'MarkerFaceColor', 'g', 'DisplayName', 'rows')"_s));
+        QCOMPARE(figure->count(), 2);
+        for (const Figure::Series &series : figure->series()) {
+            QCOMPARE(series.lineWidth, 3.0);
+            QCOMPARE(series.color, u"#0080ff"_s);
+            QCOMPARE(series.marker, u"s"_s);
+            QCOMPARE(series.markerFace, u"#00ff00"_s);
+            QCOMPARE(series.label, u"rows"_s);
+        }
+        QCOMPARE(figure->series()[1].points[1], QPointF(2, 4));
+        // Typed arrays, and null for a gap.
+        QVERIFY(run(u"plot(new Float64Array([1, 2, 3]), [1, null, 3])"_s));
+        QVERIFY(std::isnan(figure->series()[0].points[1].y()));
+
+        // Without hold each plot replaces the last, with it they add up.
+        QVERIFY(run(u"title('t'); plot([1, 2]); plot([3, 4])"_s));
+        QCOMPARE(figure->count(), 1);
+        QCOMPARE(figure->title(), QString());
+        QVERIFY(run(u"plot([1, 2]); hold('on'); plot([3, 4]); title(['a', 'b'])"_s));
+        QCOMPARE(figure->count(), 2);
+        QVERIFY(figure->hold());
+        QCOMPARE(figure->title(), u"a\nb"_s);
+        QVERIFY(run(u"hold(true); plot([1]); hold(); plot([2])"_s));
+        QCOMPARE(figure->count(), 1);
+        QVERIFY(!figure->hold());
+
+        // Labels, legend, grid, scales and limits.
+        QVERIFY(run(u"plot([1, 2]); hold('on'); fplot('sin(x)', [0, 3], '--'); "
+                    "xlabel('time'); ylabel('value'); legend('line', 'wave'); grid('off'); "
+                    "axis([0, 4, -1, Infinity]); axis('equal')"_s));
+        QCOMPARE(figure->xLabel(), u"time"_s);
+        QCOMPARE(figure->yLabel(), u"value"_s);
+        QVERIFY(figure->legend());
+        QCOMPARE(figure->labelOf(0), u"line"_s);
+        QCOMPARE(figure->labelOf(1), u"wave"_s);
+        QCOMPARE(figure->grid(), 0);
+        QCOMPARE(figure->series()[1].expression, u"sin(x)"_s);
+        QCOMPARE(figure->series()[1].from, 0.0);
+        QCOMPARE(figure->series()[1].to, 3.0);
+        QCOMPARE(figure->series()[1].lineStyle, u"--"_s);
+        QCOMPARE(figure->limits()[0], 0.0);
+        QCOMPARE(figure->limits()[2], -1.0);
+        QVERIFY(std::isnan(figure->limits()[3]));
+        QVERIFY(figure->equal());
+        QVERIFY(run(u"plot([1, 2]); legend(); xlim([1, 5]); ylim('auto')"_s));
+        QCOMPARE(figure->labelOf(0), u"data1"_s);
+        QCOMPARE(figure->limits()[1], 5.0);
+        QVERIFY(run(u"semilogy([1, 10, 100])"_s));
+        QVERIFY(figure->yLog());
+        QVERIFY(!figure->xLog());
+        QVERIFY(run(u"loglog([1, 10], [1, 10]); hold('on'); plot([1, 2])"_s));
+        QVERIFY(figure->xLog() && figure->yLog());
+        QVERIFY(run(u"plot([1, 2]); figure()"_s));
+        QCOMPARE(figure->count(), 0);
+
+        // fplot samples a JavaScript function over its interval, -5 to 5 by default.
+        QVERIFY(run(u"fplot(x => x * x)"_s));
+        QVERIFY(figure->series()[0].isData);
+        QCOMPARE(figure->series()[0].points.first(), QPointF(-5, 25));
+        QCOMPARE(figure->series()[0].points.last(), QPointF(5, 25));
+        QVERIFY(run(u"fplot([x => 1, 'cos(x)'], [0, 1])"_s));
+        QCOMPARE(figure->count(), 2);
+        QCOMPARE(figure->series()[0].points.last(), QPointF(1, 1));
+
+        // linspace and logspace as in MATLAB.
+        QVERIFY(run(u"print(linspace(0, 1, 5).join(' ')); print(linspace(0, 1).length); "
+                    "print(logspace(0, 2, 3).join(' '))"_s));
+        QVERIFY(script->output().contains(u"0 0.25 0.5 0.75 1\n100\n1 10 100\n"_s));
+
+        // The README's example.
+        QVERIFY(run(uR"(const t = linspace(0, 2 * Math.PI, 100)
+plot(t, t.map(Math.sin), "b-", t, t.map(Math.cos), "r--o")
+hold("on")
+fplot("x / 4", [0, 6], ":")
+title("sin and cos"); xlabel("t"); ylabel("value")
+legend("sin", "cos", "x / 4"); grid("on"))"_s));
+        QCOMPARE(figure->count(), 3);
+        QCOMPARE(figure->labelOf(2), u"x / 4"_s);
+        QCOMPARE(figure->series()[1].marker, u"o"_s);
+        QCOMPARE(figure->grid(), 1);
+        // fplot labels a function with its name, if it has one.
+        QVERIFY(run(u"const square = x => x * x; fplot([square, x => x])"_s));
+        QCOMPARE(figure->labelOf(0), u"square"_s);
+        QCOMPARE(figure->labelOf(1), u"data2"_s);
+
+        // What is wrong says so, at the line of the script that called it.
+        script->clearOutput();
+        QVERIFY(!script->run(u"plot([1, 2])\nplot([1, 2], [1, 2, 3])"_s));
+        QVERIFY2(script->output().contains(u"Error on line 2: Error: x has 2 values and y 3"_s),
+                 qPrintable(script->output()));
+        // A failed plot leaves the figure as it was.
+        QCOMPARE(figure->count(), 1);
+        QCOMPARE(figure->series()[0].points.size(), 2);
+        script->clearOutput();
+        QVERIFY(!script->run(u"plot([1, 2], 'rq')"_s));
+        QVERIFY(script->output().contains(u"rq is not a line spec or an option"_s));
+        QVERIFY(!script->run(u"plot()"_s));
+        QVERIFY(!script->run(u"plot(['a'])"_s));
+        QVERIFY(!script->run(u"plot([1], 'Color', 'nocolor')"_s));
+        QVERIFY(!script->run(u"axis([1, 0, 0, 1])"_s));
+        QVERIFY(!script->run(u"axis('square')"_s));
+        QVERIFY(!script->run(u"fplot(x => { throw 'no' })"_s));
+        QVERIFY(!script->run(u"hold('maybe')"_s));
     }
 
     void scriptLibrary()

@@ -7,25 +7,97 @@
 
 using namespace Qt::StringLiterals;
 
+namespace {
+
+const QString PlottingFile = u"reckon-plotting.js"_s;
+
+// MATLAB's plotting functions over the figure. Typed arrays become plain
+// ones and a command's complaint becomes an error at the script's line.
+const QString Plotting = uR"js((function (g, f) {
+    const data = a => a.map(v => ArrayBuffer.isView(v) ? Array.from(v) : v)
+    const check = e => { if (e) throw new Error(e) }
+    const text = v => Array.isArray(v) ? v.map(String).join("\n") : String(v ?? "")
+    g.plot = (...a) => check(f.plot(data(a), ""))
+    g.semilogx = (...a) => check(f.plot(data(a), "semilogx"))
+    g.semilogy = (...a) => check(f.plot(data(a), "semilogy"))
+    g.loglog = (...a) => check(f.plot(data(a), "loglog"))
+    // A function fplot samples says what it threw, whatever it was, and
+    // keeps its name for the legend.
+    const guard = fn => {
+        if (typeof fn !== "function")
+            return fn
+        const guarded = x => { try { return fn(x) } catch (e) { return {thrown: String(e)} } }
+        guarded.label = fn.name || ""
+        return guarded
+    }
+    g.fplot = (fn, ...a) => check(f.fplot([Array.isArray(fn) ? fn.map(guard) : guard(fn), ...a]))
+    g.title = t => check(f.setText("title", text(t)))
+    g.xlabel = t => check(f.setText("xlabel", text(t)))
+    g.ylabel = t => check(f.setText("ylabel", text(t)))
+    g.legend = (...a) => check(f.setLegend([].concat(...a)))
+    g.grid = (...a) => check(f.setGrid(a))
+    g.hold = (...a) => check(f.setHold(a))
+    g.axis = (...a) => check(f.setAxis(data(a)))
+    g.xlim = v => check(f.setLimits(0, data([v])[0]))
+    g.ylim = v => check(f.setLimits(1, data([v])[0]))
+    g.figure = () => f.clear()
+    g.clf = () => f.clear()
+    g.linspace = (a, b, n = 100) => {
+        n = Math.floor(n)
+        if (n < 1)
+            return []
+        if (n === 1)
+            return [b]
+        return Array.from({length: n}, (_, i) => i === n - 1 ? b : a + (b - a) * i / (n - 1))
+    }
+    g.logspace = (a, b, n = 50) => g.linspace(a, b, n).map(v => 10 ** v)
+})(this, __figure))js"_s;
+
+} // namespace
+
 ScriptEngine::ScriptEngine(Calculator *calculator)
     : QObject(calculator)
     , m_calculator(calculator)
     , m_api(new ScriptApi(calculator, this, &m_engine))
+    , m_figure(new Figure(this))
 {
     m_engine.installExtensions(QJSEngine::ConsoleExtension);
     QJSValue api = m_engine.newQObject(m_api);
     QJSEngine::setObjectOwnership(m_api, QJSEngine::CppOwnership);
     m_engine.globalObject().setProperty(u"calc"_s, api);
     m_engine.evaluate(u"function print(...args) { calc.print(args.map(String).join(' ')) }"_s);
+    QJSValue figure = m_engine.newQObject(m_figure);
+    QJSEngine::setObjectOwnership(m_figure, QJSEngine::CppOwnership);
+    m_engine.globalObject().setProperty(u"__figure"_s, figure);
+    definePlotting();
+}
+
+void ScriptEngine::definePlotting()
+{
+    m_engine.evaluate(Plotting, PlottingFile);
 }
 
 bool ScriptEngine::run(const QString &code, const QString &fileName)
 {
-    clearPlots();
+    m_figure->clear();
+    definePlotting();
     const QJSValue result = m_engine.evaluate(code, fileName);
     m_calculator->refreshLists();
     if (result.isError()) {
-        const QString line = result.property(u"lineNumber"_s).toString();
+        QString line = result.property(u"lineNumber"_s).toString();
+        // An error the plotting functions threw belongs to the line that
+        // called them: the first frame of the stack outside them.
+        if (result.property(u"fileName"_s).toString().endsWith(PlottingFile)) {
+            const QStringList frames = result.property(u"stack"_s).toString().split(u'\n');
+            for (const QString &frame : frames) {
+                if (frame.contains(PlottingFile))
+                    continue;
+                const qsizetype colon = frame.lastIndexOf(u':');
+                if (colon >= 0)
+                    line = frame.mid(colon + 1);
+                break;
+            }
+        }
         print(u"Error on line %1: %2"_s.arg(line, result.toString()));
         return false;
     }
@@ -40,20 +112,6 @@ void ScriptEngine::clearOutput()
         return;
     m_output.clear();
     emit outputChanged();
-}
-
-void ScriptEngine::plot(const QString &expression, const QString &color)
-{
-    m_plots.append(QVariantMap{{u"expression"_s, expression}, {u"color"_s, color}});
-    emit plotsChanged();
-}
-
-void ScriptEngine::clearPlots()
-{
-    if (m_plots.isEmpty())
-        return;
-    m_plots.clear();
-    emit plotsChanged();
 }
 
 void ScriptEngine::print(const QString &text)
@@ -212,12 +270,12 @@ QVariantList ScriptApi::history()
 
 void ScriptApi::plot(const QString &expression, const QString &color)
 {
-    m_engine->plot(expression, color);
+    m_engine->figure()->addCurve(expression, color);
 }
 
 void ScriptApi::clearPlots()
 {
-    m_engine->clearPlots();
+    m_engine->figure()->clear();
 }
 
 void ScriptApi::print(const QString &text)

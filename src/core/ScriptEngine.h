@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Figure.h"
+
 #include <QJSEngine>
 #include <QObject>
 #include <QVariantList>
@@ -9,42 +11,43 @@ class Calculator;
 class ScriptApi;
 
 // Runs JavaScript against the calculator. Scripts see a `calc` object
-// (see ScriptApi) and `print`, whose output collects in `output`; the
-// curves a run plots are its `plots`.
+// (see ScriptApi), `print`, whose output collects in `output`, and
+// MATLAB's plotting functions, plot(), fplot(), title() and the rest,
+// which draw into `figure`.
 class ScriptEngine : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("Comes from Calculator")
     Q_PROPERTY(QString output READ output NOTIFY outputChanged)
-    // What the last run plotted, as {expression, color} maps, the color
-    // empty where the script gave none. Each run starts with none.
-    Q_PROPERTY(QVariantList plots READ plots NOTIFY plotsChanged)
+    // What the last run plotted; each run starts with an empty one.
+    Q_PROPERTY(Figure *figure READ figure CONSTANT)
 
 public:
     explicit ScriptEngine(Calculator *calculator);
 
     QString output() const { return m_output; }
-    QVariantList plots() const { return m_plots; }
+    Figure *figure() const { return m_figure; }
 
     // Runs the code; false when it threw, with the error in the output.
     Q_INVOKABLE bool run(const QString &code, const QString &fileName = {});
     Q_INVOKABLE void clearOutput();
 
     void print(const QString &text);
-    void plot(const QString &expression, const QString &color);
-    void clearPlots();
 
 signals:
     void outputChanged();
-    void plotsChanged();
 
 private:
+    // The plotting functions, again before each run in case the last
+    // one assigned over them.
+    void definePlotting();
+
     Calculator *m_calculator;
     QJSEngine m_engine;
     ScriptApi *m_api;
+    Figure *m_figure;
     QString m_output;
-    QVariantList m_plots;
 };
 
 // The `calc` object of scripts.

@@ -11,7 +11,7 @@ history is live, like QML bindings: change an entry and everything that
 depends on it follows. On top of what SpeedCrunch does, Reckon plots
 `y = f(x)` curves the way the old macOS Grapher did and runs JavaScript
 against the calculator, so a few lines of script can define functions,
-fill variables and draw graphs.
+fill variables and plot data the way MATLAB does.
 
 ![Reckon's Calculator tab with a few expressions and the side panel](docs/screenshots/main.png)
 
@@ -155,10 +155,10 @@ bottom. While the pointer is over the plot, every curve's value at that
 
 ### Scripts
 
-![The Script tab with a script, the curves it plotted and its output](docs/screenshots/script.png)
+![The Script tab with a script, the figure it plotted and its output](docs/screenshots/script.png)
 
 The Script tab (Ctrl+J) has a library of JavaScript
-files, an editor, and what the last run gave, its curves and its output.
+files, an editor, and what the last run gave, its figure and its output.
 Scripts see the calculator as `calc`:
 
 ```js
@@ -167,19 +167,13 @@ calc.run("x = 5")               // evaluates into the history, as if typed
 calc.get("x"); calc.set("x", 1); calc.has("x"); calc.ans
 calc.define("cube", x => x * x * x)   // cube(3) now works in expressions
 calc.undefine("cube")
-calc.plot("sin(x)", "red")       // draws in the Script tab's graph
-calc.clearPlots()
 calc.format(1 / 3)              // "0.333333333333333", like a result
 calc.history()                  // [{name, expression, value, result, error}, …]
 print("hello", 42)              // goes to the output
 ```
 
-Ctrl+Enter runs the script; scripts are saved as you type, in the
-application data folder. The curves a run plots show in a graph between
-the script and its output, which works like the Graph tab's and is
-there only when the run plotted something. Each run starts with no
-curves. The chart button copies them to the Graph tab, among your own,
-without leaving the script. A function `calc.define`s takes as many
+Ctrl+Enter in the editor runs the script; scripts are saved as you type,
+in the application data folder. A function `calc.define`s takes as many
 arguments as it declares; one declaring none, such as `(...v) => …`,
 takes any number. A script named `startup` runs every time Reckon
 starts, which is the place for functions you use often.
@@ -192,6 +186,60 @@ so `calc.set` on it is an error. While the history updates, a script
 function it calls may read but not change anything. The engine is
 Qt's own JavaScript (QJSEngine), so `Math` and the rest of ECMAScript
 are there; Python is not.
+
+#### Plotting
+
+Scripts plot the way MATLAB does, into a graph between the script and
+its output that is there only when the run plotted something:
+
+```js
+const t = linspace(0, 2 * Math.PI, 100)
+plot(t, t.map(Math.sin), "b-", t, t.map(Math.cos), "r--o")
+hold("on")
+fplot("x / 4", [0, 6], ":")
+title("sin and cos"); xlabel("t"); ylabel("value")
+legend("sin", "cos", "x / 4"); grid("on")
+```
+
+- `plot(y)`, `plot(x, y)` and `plot(x1, y1, spec1, x2, y2, …)` draw
+  lines through data: arrays of numbers, typed arrays too, where `null`
+  or `NaN` leaves a gap. An array of arrays for `y` is a series per row.
+  The line spec combines a color (`r g b c m y k w`), a line style (`-`,
+  `--`, `:`, `-.`) and a marker (`o + * . x s d ^ v < > p h`); a marker
+  alone draws no line. Name-value pairs come last: `"Color"` (a name,
+  `#rrggbb` or `[r, g, b]` from 0 to 1), `"LineStyle"`, `"LineWidth"`
+  in points, `"Marker"`, `"MarkerSize"`, `"MarkerEdgeColor"`,
+  `"MarkerFaceColor"` and `"DisplayName"`.
+- `fplot(f, [a, b], spec, …)` draws a function: an expression in `x`,
+  drawn as the view moves like the Graph tab's curves, or a JavaScript
+  function, sampled at 501 points across the interval, -5 to 5 unless
+  given.
+- `semilogx`, `semilogy` and `loglog` take what `plot` takes and put
+  the axes on a log scale, labelled by powers of ten.
+- `hold("on")` keeps what is there for the next plot; without it each
+  plot starts the figure afresh, title and settings included, as in
+  MATLAB. `figure()` and `clf()` clear it.
+- `title`, `xlabel` and `ylabel` take a text, or an array of lines.
+  `legend()` shows the legend, with each series' `DisplayName`, its
+  expression, or `data1`, `data2` …; `legend("a", "b")` names the series
+  in turn and `legend("off")` hides it. The legend sits above the graph,
+  so MATLAB's options placing it are accepted and left alone.
+- `grid("on")` and `grid("off")` override the Graph tab's grid setting.
+  `axis([xmin, xmax, ymin, ymax])`, `xlim([a, b])` and `ylim([a, b])`
+  set limits, with `Infinity` for an open end; `axis("tight")`,
+  `axis("equal")` and `axis("auto")` work as in MATLAB.
+- `linspace(a, b, n)` and `logspace(a, b, n)` make the arrays to plot,
+  100 and 50 values unless `n` is given.
+
+Without limits the view fits the data, out to the next tick, as MATLAB's
+does. Dragging and the wheel move it, and Standard view or a double
+click brings it back. The chart button copies the curves of expressions to the
+Graph tab; data stays with the script. `calc.plot("sin(x)", "red")` adds
+a curve whatever `hold` says and keeps the standard view, and
+`calc.clearPlots()` clears the figure. A color that would vanish against
+the graph, such as `k` on the dark theme, is drawn in the axis color. An
+error in a plotting call names the script's line, and the figure stays
+as it was before that call.
 
 ## Building
 
@@ -229,10 +277,12 @@ with the release's version, and fills the stable channel.
   the built-in `Functions` and the table of `Constants`, the `Formatter`
   of results, the list `Models`, `Calculator` (the facade QML talks to:
   history, sessions, settings), `ScriptEngine` (QJSEngine with the `calc`
-  object) and `ScriptLibrary` (the script files). QML module
-  `Reckon.Core`.
-- `src/ui` — `GraphView`, the item that samples and paints the curves;
-  `ExpressionHighlighter` for the expression line; `Clipboard`, `Fonts`.
+  object and MATLAB's plotting functions), the `Figure` those draw into,
+  and `ScriptLibrary` (the script files). QML module `Reckon.Core`.
+- `src/ui` — `GraphView`, the item that samples and paints the curves
+  and a figure's series; `PlotStyle`, the line styles and markers it
+  shares with the legend's `SeriesSwatch`; `ExpressionHighlighter` for
+  the expression line; `Clipboard`, `Fonts`.
 - `src/qml` — the window (`Main`) with its tabs: the calculator's
   `Display`, `Editor` with its completer and `Keypad`, the `GraphPane`
   and the `ScriptPane`; and the `SidePanel` they share, with its
@@ -248,7 +298,12 @@ with the release's version, and fills the stable channel.
 
 - Arbitrary precision and complex numbers, as SpeedCrunch has them.
 - Unit conversions (`3 feet in meters`).
-- Parametric and polar curves, and a table of values next to the graph.
+- More of MATLAB's plots: `scatter`, `bar`, `stem`, `stairs`, `area`,
+  `histogram`, `polarplot` and `subplot`, then `contour` and heatmaps,
+  and 3D surfaces.
+- Vectors in the expression language, `0:0.1:10` and `.*`, as MATLAB
+  has them.
+- A table of values next to the graph.
 - Python scripting next to JavaScript, by embedding CPython.
 - A bit field view of the result.
 
