@@ -946,6 +946,166 @@ legend("sin", "cos", "x / 4"); grid("on"))"_s));
         QVERIFY(fails(u"colormap('nope')"_s));
     }
 
+    void contoursAndImages()
+    {
+        Calculator calc;
+        ScriptEngine *script = calc.script();
+        Figure *figure = script->figure();
+        auto ax = [figure] { return figure->current(); };
+        auto run = [&](const QString &code) {
+            script->clearOutput();
+            const bool ok = script->run(code);
+            if (!ok)
+                qWarning().noquote() << script->output();
+            return ok;
+        };
+        auto fails = [&](const QString &code) {
+            script->clearOutput();
+            return !script->run(code) && script->output().contains(u"Error"_s);
+        };
+        auto printed = [&](const QString &code) {
+            run(code);
+            return script->output().trimmed();
+        };
+        using Kind = Axes::Kind;
+        auto area = [](const QPolygonF &polygon) {
+            qreal sum = 0;
+            for (qsizetype k = 0; k < polygon.size(); ++k) {
+                const QPointF &p = polygon[k];
+                const QPointF &q = polygon[(k + 1) % polygon.size()];
+                sum += p.x() * q.y() - q.x() * p.y();
+            }
+            return std::fabs(sum) / 2;
+        };
+
+        // MATLAB's helpers for grids.
+        QCOMPARE(printed(u"print(peaks(3)[1][1].toFixed(4), peaks(49).length, peaks(49)[0].length)"_s),
+                 u"0.9810 49 49"_s);
+        QCOMPARE(printed(u"const [X, Y] = meshgrid([1, 2, 3], [4, 5]); print(JSON.stringify(X), JSON.stringify(Y))"_s),
+                 u"[[1,2,3],[1,2,3]] [[4,4,4],[5,5,5]]"_s);
+        QCOMPARE(printed(u"const [X, Y] = meshgrid([-3, 3]); print(peaks(X, Y)[1][0] === peaks(2)[1][0] ? 'grid' : 'n')"_s),
+                 u"grid"_s);
+
+        // contour: the circle where a cone is 1, one closed line.
+        const QString cone = u"const v = linspace(-2, 2, 21); "
+                             "const Z = v.map(y => v.map(x => Math.hypot(x, y))); "_s;
+        QVERIFY(run(cone + u"contour(v, v, Z, [1, 1])"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Contour);
+        QCOMPARE(ax()->series()[0].lines.size(), 1);
+        QCOMPARE(ax()->series()[0].lines[0].value, 1.0);
+        QCOMPARE(ax()->series()[0].lines[0].shapes.size(), 1);
+        const QPolygonF circle = ax()->series()[0].lines[0].shapes[0];
+        QCOMPARE(circle.first(), circle.last());
+        for (const QPointF &p : circle)
+            QVERIFY2(std::fabs(std::hypot(p.x(), p.y()) - 1) < 0.05, qPrintable(u"%1, %2"_s.arg(p.x()).arg(p.y())));
+        QVERIFY(std::fabs(area(circle) - M_PI) < 0.1);
+        QVERIFY(ax()->tight());
+        QCOMPARE(ax()->series()[0].extent, QRectF(-2, -2, 4, 4));
+        QCOMPARE(ax()->colorMin(), 0.0);
+        QCOMPARE(ax()->colorMax(), std::hypot(2.0, 2.0));
+        QVERIFY(ax()->series()[0].color.isEmpty());
+        // Levels: round ones by default, so many, or a step.
+        QVERIFY(run(u"contour(peaks(30))"_s));
+        QVERIFY(ax()->series()[0].lines.size() >= 5);
+        for (const Axes::Shapes &level : ax()->series()[0].lines)
+            QCOMPARE(level.value, std::round(level.value));
+        QVERIFY(run(u"contour(peaks(30), 5, 'r--', 'ShowText', 'on', 'LineWidth', 2)"_s));
+        QCOMPARE(ax()->series()[0].lines.size(), 5);
+        QCOMPARE(ax()->series()[0].color, u"#ff0000"_s);
+        QCOMPARE(ax()->series()[0].lineStyle, u"--"_s);
+        QCOMPARE(ax()->series()[0].lineWidth, 2.0);
+        QVERIFY(ax()->series()[0].showText);
+        QVERIFY(run(u"contour(peaks(30), 'LevelStep', 2)"_s));
+        for (const Axes::Shapes &level : ax()->series()[0].lines)
+            QCOMPARE(std::fmod(level.value, 2.0), 0.0);
+
+        // contourf: bands that together cover the grid, black lines.
+        QVERIFY(run(cone + u"contourf(v, v, Z, [0.5, 1, 1.5])"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::ContourFill);
+        QCOMPARE(ax()->series()[0].fills.size(), 4);
+        QCOMPARE(ax()->series()[0].fills[0].value, 0.0);
+        QCOMPARE(ax()->series()[0].fills[2].value, 1.0);
+        QCOMPARE(ax()->series()[0].color, u"#000000"_s);
+        qreal covered = 0;
+        for (const Axes::Shapes &band : ax()->series()[0].fills) {
+            for (const QPolygonF &patch : band.shapes)
+                covered += area(patch);
+        }
+        QVERIFY2(std::fabs(covered - 16) < 1e-9, qPrintable(QString::number(covered)));
+        QVERIFY(run(u"contourf(peaks(20), 'LineColor', 'none')"_s));
+        QCOMPARE(ax()->series()[0].lineStyle, u"none"_s);
+
+        // fcontour samples a function of x and y.
+        QVERIFY(run(u"fcontour((x, y) => x * x + y * y, [-1, 1])"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Contour);
+        QCOMPARE(ax()->series()[0].extent, QRectF(-1, -1, 2, 2));
+        QVERIFY(run(u"fcontour((x, y) => x - y, 'Fill', 'on')"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::ContourFill);
+        QVERIFY(fails(u"fcontour('x * y')"_s));
+        QVERIFY(fails(u"fcontour((x, y) => { throw new Error('no') })"_s));
+        QVERIFY(script->output().contains(u"no"_s));
+
+        // imagesc: the first row on top, the colormap spanning the values.
+        QVERIFY(run(u"imagesc([[1, 2, 3], [4, 5, 6]])"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Image);
+        QCOMPARE(ax()->series()[0].columns, 3);
+        QCOMPARE(ax()->series()[0].extent, QRectF(0.5, 0.5, 3, 2));
+        QVERIFY(ax()->yReverse());
+        QVERIFY(ax()->tight());
+        QCOMPARE(printed(u"imagesc([[1, 2, 3], [4, 5, 6]]); print(clim().join(' '))"_s), u"1 6"_s);
+        QVERIFY(run(u"imagesc([0, 1], [0, 10], [[1, 2, 3], [4, 5, 6]])"_s));
+        QCOMPARE(ax()->series()[0].extent, QRectF(QPointF(-0.25, -5), QPointF(1.25, 15)));
+        QCOMPARE(printed(u"imagesc([[1, 2]], [0, 10]); print(clim().join(' '))"_s), u"0 10"_s);
+        QCOMPARE(printed(u"imagesc([[1, 2]]); clim([0, Infinity]); print(clim().join(' '))"_s), u"0 2"_s);
+        // Images take no labels in the legend.
+        QVERIFY(run(u"imagesc([[1]]); hold('on'); plot([1, 2]); legend('line')"_s));
+        QCOMPARE(ax()->labelOf(1), u"line"_s);
+        QVERIFY(!ax()->series()[0].inLegend || ax()->entries()[0].toMap().value(u"inLegend"_s) == false);
+        QVERIFY(run(u"plot([1, 2]); axis('ij')"_s));
+        QVERIFY(ax()->yReverse());
+        QVERIFY(run(u"plot([1, 2]); axis('ij'); axis('xy')"_s));
+        QVERIFY(!ax()->yReverse());
+
+        // heatmap: labelled cells showing their values, with a colorbar.
+        QVERIFY(run(u"heatmap(['a', 'b'], ['x', 'y', 'z'], [[1, 2], [3, 4], [5, 6]], 'Title', 'Heat')"_s));
+        QCOMPARE(ax()->series()[0].kind, Kind::Image);
+        QVERIFY(ax()->series()[0].cellText);
+        QCOMPARE(ax()->ticks(0), (QList<double>{1, 2}));
+        QCOMPARE(ax()->tickLabels(0), (QStringList{u"a"_s, u"b"_s}));
+        QCOMPARE(ax()->tickLabels(1), (QStringList{u"x"_s, u"y"_s, u"z"_s}));
+        QVERIFY(ax()->colorbar());
+        QCOMPARE(ax()->grid(), 0);
+        QCOMPARE(ax()->title(), u"Heat"_s);
+        QVERIFY(ax()->yReverse());
+        QVERIFY(run(u"heatmap([[1, 2]], 'CellLabelColor', 'none', 'ColorbarVisible', 'off')"_s));
+        QVERIFY(!ax()->series()[0].cellText);
+        QVERIFY(!ax()->colorbar());
+
+        // colorbar, clim and ticks.
+        QVERIFY(run(u"imagesc([[1, 2]]); colorbar(); clim([0, 4])"_s));
+        QVERIFY(ax()->colorbar());
+        QCOMPARE(ax()->colorMin(), 0.0);
+        QCOMPARE(ax()->colorMax(), 4.0);
+        QVERIFY(run(u"imagesc([[1, 2]]); colorbar(); clim([0, 4]); colorbar('off'); caxis('auto')"_s));
+        QVERIFY(!ax()->colorbar());
+        QCOMPARE(ax()->colorMax(), 2.0);
+        QCOMPARE(printed(u"plot([1, 2]); xticks([0, 1, 2]); xticklabels(['a', 'b', 'c']); "
+                         "yticks([5]); print(xticks().join(' '), yticks().join(' '))"_s),
+                 u"0 1 2 5"_s);
+        QCOMPARE(ax()->tickLabels(0), (QStringList{u"a"_s, u"b"_s, u"c"_s}));
+        QVERIFY(run(u"plot([1, 2]); xticks([0, 1]); xticks('auto')"_s));
+        QVERIFY(ax()->ticks(0).isEmpty());
+
+        QVERIFY(fails(u"contour([[1, 2]])"_s));
+        QVERIFY(fails(u"contour(peaks(5), 0)"_s));
+        QVERIFY(fails(u"contour([1, 2, 3], [1, 2], peaks(3))"_s));
+        QVERIFY(fails(u"imagesc([[1, 2], [3]])"_s));
+        QVERIFY(fails(u"heatmap(['a'], ['x'], [[1, 2]])"_s));
+        QVERIFY(fails(u"clim([2, 1])"_s));
+        QVERIFY(fails(u"yticks([2, 1])"_s));
+        QVERIFY(fails(u"axis('sideways')"_s));
+    }
+
     void scriptLibrary()
     {
         QTemporaryDir dir;

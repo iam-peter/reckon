@@ -50,6 +50,62 @@ const QString Plotting = uR"js((function (g, f) {
     g.sgtitle = t => check(f.setText("sgtitle", text(t)))
     g.rlim = v => check(f.setLimits(2, data([v])[0]))
     g.colormap = name => check(f.setColormap(String(name)))
+    g.imagesc = (...a) => check(f.imagesc(data(a)))
+    g.heatmap = (...a) => check(f.heatmap(data(a)))
+    g.contour = (...a) => check(f.contour(data(a), false))
+    g.contourf = (...a) => check(f.contour(data(a), true))
+    // fcontour samples a function of x and y on a 71 by 71 grid.
+    g.fcontour = (fn, ...a) => {
+        if (typeof fn !== "function")
+            throw new Error("fcontour needs a function of x and y, such as fcontour((x, y) => x * x - y * y)")
+        let r = [-5, 5, -5, 5]
+        if (Array.isArray(a[0]) || ArrayBuffer.isView(a[0])) {
+            const v = Array.from(a.shift())
+            r = v.length === 2 ? [v[0], v[1], v[0], v[1]] : v
+            if (r.length !== 4 || !(r[0] < r[1]) || !(r[2] < r[3]))
+                throw new Error("fcontour's interval is [xmin, xmax, ymin, ymax] or [min, max]")
+        }
+        let fill = false
+        const rest = []
+        for (let i = 0; i < a.length; ++i) {
+            if (typeof a[i] === "string" && a[i].toLowerCase() === "fill" && i + 1 < a.length) {
+                fill = a[i + 1] === true || String(a[i + 1]).toLowerCase() === "on"
+                ++i
+            } else {
+                rest.push(a[i])
+            }
+        }
+        const x = g.linspace(r[0], r[1], 71)
+        const y = g.linspace(r[2], r[3], 71)
+        const z = y.map(yv => x.map(xv => {
+            const v = fn(xv, yv)
+            return typeof v === "number" ? v : NaN
+        }))
+        check(f.contour(data([x, y, z, ...rest]), fill))
+    }
+    g.colorbar = (...a) => check(f.setColorbar(a))
+    g.clim = g.caxis = (...a) => a.length === 0 ? f.colorLimits() : check(f.setColorLimits(data(a)[0]))
+    g.xticks = (...a) => a.length === 0 ? f.ticks(0) : check(f.setTicks(0, data(a)[0]))
+    g.yticks = (...a) => a.length === 0 ? f.ticks(1) : check(f.setTicks(1, data(a)[0]))
+    g.xticklabels = v => check(f.setTickLabels(0, data([v])[0]))
+    g.yticklabels = v => check(f.setTickLabels(1, data([v])[0]))
+    // [X, Y] = meshgrid(x, y): x along each row, y down each column.
+    g.meshgrid = (x, y = x) => {
+        x = Array.from(x)
+        y = Array.from(y)
+        return [y.map(() => x.slice()), y.map(v => x.map(() => v))]
+    }
+    // MATLAB's sample of a few peaks and a valley, on an n by n grid from
+    // -3 to 3, or at the points of X and Y.
+    const peak = (x, y) => 3 * (1 - x) ** 2 * Math.exp(-x * x - (y + 1) ** 2)
+        - 10 * (x / 5 - x ** 3 - y ** 5) * Math.exp(-x * x - y * y)
+        - Math.exp(-((x + 1) ** 2) - y * y) / 3
+    g.peaks = (n = 49, Y) => {
+        if (Array.isArray(n))
+            return n.map((row, i) => row.map((x, j) => peak(x, Y[i][j])))
+        const v = g.linspace(-3, 3, n)
+        return v.map(y => v.map(x => peak(x, y)))
+    }
     g.legend = (...a) => check(f.setLegend([].concat(...a)))
     g.grid = (...a) => check(f.setGrid(a))
     g.hold = (...a) => check(f.setHold(a))

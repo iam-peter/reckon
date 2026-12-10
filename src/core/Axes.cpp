@@ -1,5 +1,6 @@
 #include "Axes.h"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace Qt::StringLiterals;
@@ -21,6 +22,12 @@ QString kindName(Axes::Kind kind)
         return u"area"_s;
     case Axes::Kind::Scatter:
         return u"scatter"_s;
+    case Axes::Kind::Contour:
+        return u"contour"_s;
+    case Axes::Kind::ContourFill:
+        return u"contourf"_s;
+    case Axes::Kind::Image:
+        return u"image"_s;
     }
     return u"line"_s;
 }
@@ -52,7 +59,7 @@ QVariantList Axes::entries() const
             {u"markerFace"_s, s.markerFace},
             {u"edgeColor"_s, s.edgeColor},
             {u"faceAlpha"_s, s.faceAlpha},
-            {u"inLegend"_s, s.inLegend},
+            {u"inLegend"_s, s.inLegend && s.kind != Kind::Image},
         });
     }
     return list;
@@ -106,6 +113,12 @@ void Axes::reset()
     m_tight = false;
     m_polar = false;
     m_rLimit = Auto;
+    m_yReverse = false;
+    m_colorLimits = {Auto, Auto};
+    m_xTicks.clear();
+    m_yTicks.clear();
+    m_xTickLabels.clear();
+    m_yTickLabels.clear();
 }
 
 QString Axes::add(const QList<Series> &added, bool polar, bool xLog, bool yLog)
@@ -155,10 +168,15 @@ void Axes::setLegend(bool shown)
 
 void Axes::setLabels(const QStringList &labels)
 {
-    for (qsizetype i = 0; i < m_series.size(); ++i) {
-        m_series[i].inLegend = i < labels.size();
-        if (i < labels.size())
-            m_series[i].label = labels[i];
+    // Images take no labels, as in MATLAB.
+    qsizetype next = 0;
+    for (Series &series : m_series) {
+        if (series.kind == Kind::Image)
+            continue;
+        series.inLegend = next < labels.size();
+        if (next < labels.size())
+            series.label = labels[next];
+        ++next;
     }
     m_legend = true;
     emit changed();
@@ -195,5 +213,65 @@ void Axes::setColormap(const QString &name)
     if (m_colormap == name)
         return;
     m_colormap = name;
+    emit changed();
+}
+
+std::pair<double, double> Axes::colorRange() const
+{
+    double low = m_colorLimits[0];
+    double high = m_colorLimits[1];
+    if (std::isnan(low) || std::isnan(high)) {
+        double min = std::numeric_limits<double>::infinity();
+        double max = -min;
+        for (const Series &series : m_series) {
+            for (double v : series.colorValues) {
+                if (std::isfinite(v)) {
+                    min = std::min(min, v);
+                    max = std::max(max, v);
+                }
+            }
+        }
+        if (!(min <= max)) {
+            min = 0;
+            max = 1;
+        } else if (min == max) {
+            min -= 0.5;
+            max += 0.5;
+        }
+        if (std::isnan(low))
+            low = std::isnan(high) || min < high ? min : high - 1;
+        if (std::isnan(high))
+            high = max > low ? max : low + 1;
+    }
+    return {low, high};
+}
+
+void Axes::setYReverse(bool reverse)
+{
+    m_yReverse = reverse;
+    emit changed();
+}
+
+void Axes::setColorLimits(const QList<double> &limits)
+{
+    m_colorLimits = limits;
+    emit changed();
+}
+
+void Axes::setColorbar(bool shown)
+{
+    m_colorbar = shown;
+    emit changed();
+}
+
+void Axes::setTicks(int axis, const QList<double> &ticks)
+{
+    (axis == 0 ? m_xTicks : m_yTicks) = ticks;
+    emit changed();
+}
+
+void Axes::setTickLabels(int axis, const QStringList &labels)
+{
+    (axis == 0 ? m_xTickLabels : m_yTickLabels) = labels;
     emit changed();
 }

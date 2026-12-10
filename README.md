@@ -252,8 +252,28 @@ legend("sin", "cos", "x / 4"); grid("on")
   whole figure, and `colormap("hot")` picks the colormap: `viridis`,
   `gray`, `hot`, `cool`, `jet`, `spring`, `summer`, `autumn` or
   `winter`.
+- `contour(Z)` and `contour(X, Y, Z)` draw the lines where a matrix
+  of values is level, in the colormap's colors; `contourf` fills
+  between them and draws them black. A number of levels or a list of
+  them may follow `Z`, then a line spec, and `"LevelList"`,
+  `"LevelStep"`, `"LineColor"` (or `"none"`) and `"ShowText"` work as
+  in MATLAB. `fcontour((x, y) => …, [xmin, xmax, ymin, ymax])` samples
+  a function, filled with `"Fill", "on"`.
+- `imagesc(C)` and `imagesc(x, y, C)` show a matrix as an image, its
+  first row on top, the colormap spanning its values or the limits
+  given last. `heatmap(xlabels, ylabels, C)` shows each cell's value
+  too, with labelled rows and columns and a colorbar; `"Title"`,
+  `"XLabel"`, `"YLabel"`, `"CellLabelColor", "none"`,
+  `"ColorbarVisible"` and `"ColorLimits"` work as in MATLAB.
+- `colorbar()` shows the colormap's values beside the axes, and
+  `colorbar("off")` hides it. `clim([low, high])` (or `caxis`) sets
+  the values the colormap spans, `clim()` returns them.
+- `xticks`, `yticks`, `xticklabels` and `yticklabels` set the ticks and
+  their labels, `"auto"` for the view's own; `axis("ij")` turns y
+  downwards and `axis("xy")` back.
 - `linspace(a, b, n)` and `logspace(a, b, n)` make the arrays to plot,
-  100 and 50 values unless `n` is given.
+  100 and 50 values unless `n` is given; `[X, Y] = meshgrid(x, y)`
+  grids and `peaks(n)` MATLAB's sample surface.
 
 Without limits the view fits the data, out to the next tick, as MATLAB's
 does. Dragging and the wheel move it, and Standard view or a double
@@ -302,11 +322,12 @@ with the release's version, and fills the stable channel.
   of results, the list `Models`, `Calculator` (the facade QML talks to:
   history, sessions, settings), `ScriptEngine` (QJSEngine with the `calc`
   object and MATLAB's plotting functions), the `Figure` those draw into,
-  with its `Axes` and `Colormap`s, and `ScriptLibrary` (the script
-  files). QML module `Reckon.Core`.
+  with its `Axes`, `Colormap`s and `Contours`, and `ScriptLibrary`
+  (the script files). QML module `Reckon.Core`.
 - `src/ui` — `GraphView`, the item that samples and paints the curves
-  and the series of a figure's axes; `PlotStyle`, the line styles and markers it
-  shares with the legend's `SeriesSwatch`; `ExpressionHighlighter` for
+  and the series of a figure's axes; `PlotStyle`, the line styles,
+  markers and ticks it shares with the legend's `SeriesSwatch` and the
+  `ColorBar`; `ExpressionHighlighter` for
   the expression line; `Clipboard`, `Fonts`.
 - `src/qml` — the window (`Main`) with its tabs: the calculator's
   `Display`, `Editor` with its completer and `Keypad`, the `GraphPane`
@@ -323,7 +344,7 @@ with the release's version, and fills the stable channel.
 
 - Arbitrary precision and complex numbers, as SpeedCrunch has them.
 - Unit conversions (`3 feet in meters`).
-- More of MATLAB's plots: `contour` and heatmaps, then 3D surfaces.
+- 3D plots as MATLAB has them: `plot3`, `surf` and `mesh`.
 - Vectors in the expression language, `0:0.1:10` and `.*`, as MATLAB
   has them.
 - A table of values next to the graph.

@@ -73,8 +73,9 @@ ColumnLayout {
 //   plot(x, y, "r--o"), fplot("sin(x)", [0, 2 * pi]), linspace(0, 1, 50)
 //   hold("on"), title, xlabel, ylabel, legend, grid, axis, xlim, ylim
 //   semilogx, semilogy, loglog, scatter, bar, barh, histogram, stem,
-//   stairs, area, polarplot, rlim, colormap, subplot, sgtitle,
-//   and figure() to start over
+//   stairs, area, polarplot, rlim, contour, contourf, fcontour,
+//   imagesc, heatmap, colorbar, clim, colormap, subplot, sgtitle,
+//   meshgrid, peaks, and figure() to start over
 // Each run starts with an empty figure; the chart button copies its
 // curves of expressions to the Graph tab. A script named "startup" runs
 // when Reckon starts, a good place for functions used often.

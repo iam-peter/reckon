@@ -1,7 +1,9 @@
 #include "SeriesSwatch.h"
 
 #include "PlotStyle.h"
+#include "core/Colormap.h"
 
+#include <QLinearGradient>
 #include <QPainter>
 
 SeriesSwatch::SeriesSwatch(QQuickItem *parent)
@@ -16,6 +18,25 @@ void SeriesSwatch::paint(QPainter *painter)
 {
     const QColor color = PlotStyle::visible(m_color, m_background, m_fallback);
     const qreal middle = height() / 2;
+    if (m_kind == u"contour" || m_kind == u"contourf" || m_kind == u"image") {
+        // The colormap across; a contour's lines in it, unless they
+        // have a color of their own.
+        QLinearGradient gradient(QPointF(1, 0), QPointF(width() - 1, 0));
+        for (int k = 0; k <= 8; ++k)
+            gradient.setColorAt(k / 8.0, Colormap::at(m_colormap, k / 8.0));
+        if (m_kind == u"contour") {
+            const QBrush brush = m_color.isValid() && m_color.alpha() > 0 ? QBrush(color) : QBrush(gradient);
+            painter->setPen(QPen(brush, 2, PlotStyle::penStyle(m_lineStyle), Qt::FlatCap));
+            painter->drawLine(QPointF(1, middle - 3), QPointF(width() - 1, middle - 3));
+            painter->drawLine(QPointF(1, middle + 3), QPointF(width() - 1, middle + 3));
+        } else {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(gradient);
+            const qreal side = height() - 3;
+            painter->drawRect(QRectF((width() - side * 1.6) / 2, 1.5, side * 1.6, side));
+        }
+        return;
+    }
     if (m_kind == u"bar" || m_kind == u"area") {
         QColor face = color;
         face.setAlphaF(float(m_faceAlpha));

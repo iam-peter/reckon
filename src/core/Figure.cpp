@@ -1,6 +1,7 @@
 #include "Figure.h"
 
 #include "Colormap.h"
+#include "Contours.h"
 
 #include <QColor>
 #include <QRectF>
@@ -1227,9 +1228,11 @@ QString Figure::setAxis(const QVariantList &args)
             limits = automatic;
         } else if (option == u"normal") {
             equal = false;
+        } else if (option == u"ij" || option == u"xy") {
+            axes->setYReverse(option == u"ij");
         } else {
-            return u"axis takes [xmin, xmax, ymin, ymax], \"auto\", \"tight\", \"equal\", \"image\" "
-                   "or \"normal\", not %1"_s.arg(arg.toString());
+            return u"axis takes [xmin, xmax, ymin, ymax], \"auto\", \"tight\", \"equal\", \"image\", "
+                   "\"normal\", \"ij\" or \"xy\", not %1"_s.arg(arg.toString());
         }
     }
     axes->setView(limits, equal, tight);
@@ -1278,4 +1281,483 @@ QString Figure::setColormap(const QString &name)
         axes->setColormap(lower);
     emit changed();
     return {};
+}
+
+namespace {
+
+// A matrix of numbers, every row as long; a vector is one row.
+QString matrixOf(const QVariant &value, QList<QList<double>> *matrix)
+{
+    const auto parsed = rows(value);
+    if (!parsed || parsed->isEmpty() || parsed->first().isEmpty())
+        return u"Expected a matrix: an array of rows of numbers"_s;
+    for (const QList<double> &row : *parsed) {
+        if (row.size() != parsed->first().size())
+            return u"Every row of the matrix needs as many values"_s;
+    }
+    *matrix = *parsed;
+    return {};
+}
+
+// Where the columns or rows of a matrix go: a vector with one value
+// each, or a matrix as meshgrid makes them, whose first row (for x) or
+// first column (for y) says.
+QString placesOf(const QVariant &value, qsizetype count, bool across, QList<double> *places)
+{
+    QList<double> result;
+    if (isMatrix(value)) {
+        QList<QList<double>> matrix;
+        if (const QString error = matrixOf(value, &matrix); !error.isEmpty())
+            return error;
+        if (across) {
+            result = matrix.first();
+        } else {
+            for (const QList<double> &row : std::as_const(matrix))
+                result.append(row.first());
+        }
+    } else {
+        const auto parsed = vector(value);
+        if (!parsed)
+            return u"Expected numbers or arrays of them"_s;
+        result = *parsed;
+    }
+    if (result.size() != count) {
+        return across ? u"x has %1 values for %2 columns"_s.arg(result.size()).arg(count)
+                      : u"y has %1 values for %2 rows"_s.arg(result.size()).arg(count);
+    }
+    for (double v : std::as_const(result)) {
+        if (!std::isfinite(v))
+            return across ? u"x needs finite numbers"_s : u"y needs finite numbers"_s;
+    }
+    *places = result;
+    return {};
+}
+
+// Where an image's cells go across or down: from the first center to
+// the last, given as two values or one per cell, or 1, 2, 3 ...
+QString cellsOf(const QVariant *value, qsizetype count, double *from, double *to)
+{
+    *from = 1;
+    *to = double(count);
+    if (!value)
+        return {};
+    const auto parsed = vector(*value);
+    if (!parsed || parsed->isEmpty() || !std::isfinite(parsed->first()) || !std::isfinite(parsed->last()))
+        return u"An image's x and y are its first and last centers, such as [0, 1]"_s;
+    *from = parsed->first();
+    *to = parsed->size() == 1 ? parsed->first() + double(count - 1) : parsed->last();
+    return {};
+}
+
+// The edges of `count` cells centered from `from` to `to`.
+std::pair<double, double> edgesOf(double from, double to, qsizetype count)
+{
+    const double half = count > 1 ? (to - from) / double(count - 1) / 2 : 0.5;
+    return {from - half, to + half};
+}
+
+bool isOn(const QVariant &value)
+{
+    if (value.typeId() == QMetaType::Bool)
+        return value.toBool();
+    return value.toString().toLower() == u"on";
+}
+
+} // namespace
+
+QString Figure::imagesc(const QVariantList &args)
+{
+    if (args.isEmpty() || !isData(args[0]))
+        return u"imagesc needs a matrix, such as imagesc([[1, 2], [3, 4]])"_s;
+    qsizetype i = 0;
+    const QVariant *xArg = nullptr;
+    const QVariant *yArg = nullptr;
+    if (args.size() >= 3 && isData(args[1]) && isData(args[2])) {
+        xArg = &args[0];
+        yArg = &args[1];
+        i = 2;
+    }
+    QList<QList<double>> matrix;
+    if (const QString error = matrixOf(args[i++], &matrix); !error.isEmpty())
+        return error;
+    const qsizetype rowCount = matrix.size();
+    const qsizetype columnCount = matrix.first().size();
+    double x0, x1, y0, y1;
+    if (QString error = cellsOf(xArg, columnCount, &x0, &x1); !error.isEmpty())
+        return error;
+    if (QString error = cellsOf(yArg, rowCount, &y0, &y1); !error.isEmpty())
+        return error;
+    std::optional<QList<double>> limits;
+    if (i < args.size() && isList(args[i])) {
+        limits = vector(args[i++]);
+        if (!limits || limits->size() != 2 || !((*limits)[0] < (*limits)[1]))
+            return u"imagesc's color limits are [low, high] with low < high"_s;
+    }
+    Axes::Series series;
+    series.kind = Axes::Kind::Image;
+    series.isData = true;
+    series.columns = columnCount;
+    for (const QList<double> &row : std::as_const(matrix))
+        series.colorValues.append(row);
+    const auto [left, right] = edgesOf(x0, x1, columnCount);
+    const auto [top, bottom] = edgesOf(y0, y1, rowCount);
+    series.extent = QRectF(QPointF(left, top), QPointF(right, bottom));
+    QList<Axes::Series> added{series};
+    if (const QString error = applyOptions(added, args, i); !error.isEmpty())
+        return error;
+    Axes *axes = current();
+    const bool fresh = !axes->hold() || axes->count() == 0;
+    if (const QString error = axes->add(added, false); !error.isEmpty())
+        return error;
+    // As MATLAB shows an image: the first row on top, no room around it.
+    if (fresh) {
+        axes->setView(axes->limits(), axes->equal(), true);
+        axes->setYReverse(true);
+    }
+    if (limits)
+        axes->setColorLimits(*limits);
+    return {};
+}
+
+QString Figure::heatmap(const QVariantList &args)
+{
+    if (args.isEmpty())
+        return u"heatmap needs a matrix, such as heatmap([[1, 2], [3, 4]])"_s;
+    qsizetype i = 0;
+    const QVariant *xArg = nullptr;
+    const QVariant *yArg = nullptr;
+    if (args.size() >= 3 && isList(args[0]) && isList(args[1]) && isList(args[2])) {
+        xArg = &args[0];
+        yArg = &args[1];
+        i = 2;
+    }
+    QList<QList<double>> matrix;
+    if (const QString error = matrixOf(args[i++], &matrix); !error.isEmpty())
+        return error;
+    const qsizetype rowCount = matrix.size();
+    const qsizetype columnCount = matrix.first().size();
+    // Labels, which may be numbers or text.
+    auto labelsOf = [](const QVariant *value, qsizetype count, QStringList *labels) {
+        if (!value) {
+            for (qsizetype k = 1; k <= count; ++k)
+                labels->append(QString::number(k));
+            return true;
+        }
+        const QVariantList list = value->toList();
+        if (list.size() != count)
+            return false;
+        for (const QVariant &item : list)
+            labels->append(isNumber(item) ? QString::number(item.toDouble(), 'g', 6) : item.toString());
+        return true;
+    };
+    QStringList xLabels;
+    QStringList yLabels;
+    if (!labelsOf(xArg, columnCount, &xLabels))
+        return u"heatmap needs a label for each of the %1 columns"_s.arg(columnCount);
+    if (!labelsOf(yArg, rowCount, &yLabels))
+        return u"heatmap needs a label for each of the %1 rows"_s.arg(rowCount);
+    QVariantMap own;
+    QVariantList rest;
+    if (const QString error = splitOptions(args, i,
+                                           {u"title"_s, u"xlabel"_s, u"ylabel"_s, u"celllabelcolor"_s,
+                                            u"colorbarvisible"_s, u"colorlimits"_s},
+                                           &own, &rest);
+        !error.isEmpty()) {
+        return error;
+    }
+    std::optional<QList<double>> limits;
+    if (own.contains(u"colorlimits"_s)) {
+        limits = vector(own.value(u"colorlimits"_s));
+        if (!limits || limits->size() != 2 || !((*limits)[0] < (*limits)[1]))
+            return u"ColorLimits is [low, high] with low < high"_s;
+    }
+    Axes::Series series;
+    series.kind = Axes::Kind::Image;
+    series.isData = true;
+    series.columns = columnCount;
+    series.cellText = own.value(u"celllabelcolor"_s).toString().toLower() != u"none";
+    for (const QList<double> &row : std::as_const(matrix))
+        series.colorValues.append(row);
+    series.extent = QRectF(QPointF(0.5, 0.5), QPointF(columnCount + 0.5, rowCount + 0.5));
+    QList<Axes::Series> added{series};
+    if (const QString error = applyOptions(added, rest, 0); !error.isEmpty())
+        return error;
+    // A heatmap is a chart of its own: it replaces what is there.
+    Axes *axes = current();
+    axes->setHold(false);
+    if (const QString error = axes->add(added, false); !error.isEmpty())
+        return error;
+    axes->setView(axes->limits(), false, true);
+    axes->setYReverse(true);
+    axes->setGrid(0);
+    QList<double> xTicks;
+    for (qsizetype k = 1; k <= columnCount; ++k)
+        xTicks.append(double(k));
+    QList<double> yTicks;
+    for (qsizetype k = 1; k <= rowCount; ++k)
+        yTicks.append(double(k));
+    axes->setTicks(0, xTicks);
+    axes->setTicks(1, yTicks);
+    axes->setTickLabels(0, xLabels);
+    axes->setTickLabels(1, yLabels);
+    axes->setColorbar(!own.contains(u"colorbarvisible"_s) || isOn(own.value(u"colorbarvisible"_s)));
+    if (limits)
+        axes->setColorLimits(*limits);
+    for (const QString &which : {u"title"_s, u"xlabel"_s, u"ylabel"_s}) {
+        if (own.contains(which))
+            axes->setText(which, own.value(which).toString());
+    }
+    return {};
+}
+
+QString Figure::contour(const QVariantList &args, bool filled)
+{
+    const QString name = filled ? u"contourf"_s : u"contour"_s;
+    if (args.isEmpty() || (!isMatrix(args[0]) && !(args.size() >= 3 && isMatrix(args[2]))))
+        return u"%1 needs a matrix of values, such as %1(peaks(30))"_s.arg(name);
+    qsizetype i = 0;
+    const QVariant *xArg = nullptr;
+    const QVariant *yArg = nullptr;
+    if (args.size() >= 3 && isData(args[0]) && isData(args[1]) && isMatrix(args[2])) {
+        xArg = &args[0];
+        yArg = &args[1];
+        i = 2;
+    }
+    QList<QList<double>> matrix;
+    if (const QString error = matrixOf(args[i++], &matrix); !error.isEmpty())
+        return error;
+    const qsizetype rowCount = matrix.size();
+    const qsizetype columnCount = matrix.first().size();
+    if (rowCount < 2 || columnCount < 2)
+        return u"%1 needs at least 2 by 2 values"_s.arg(name);
+    Contours::Grid grid;
+    if (xArg) {
+        if (const QString error = placesOf(*xArg, columnCount, true, &grid.x); !error.isEmpty())
+            return error;
+        if (const QString error = placesOf(*yArg, rowCount, false, &grid.y); !error.isEmpty())
+            return error;
+    } else {
+        for (qsizetype c = 1; c <= columnCount; ++c)
+            grid.x.append(double(c));
+        for (qsizetype r = 1; r <= rowCount; ++r)
+            grid.y.append(double(r));
+    }
+    for (const QList<double> &row : std::as_const(matrix))
+        grid.z.append(row);
+    double zMin = std::numeric_limits<double>::infinity();
+    double zMax = -zMin;
+    for (double z : std::as_const(grid.z)) {
+        if (std::isfinite(z)) {
+            zMin = std::min(zMin, z);
+            zMax = std::max(zMax, z);
+        }
+    }
+    if (!(zMin <= zMax))
+        return u"%1 needs some finite values"_s.arg(name);
+
+    // Levels: how many, or which.
+    QList<double> levels;
+    bool chosen = false;
+    if (i < args.size() && isNumber(args[i])) {
+        if (!isWholeNumber(args[i]) || args[i].toDouble() < 1 || args[i].toDouble() > 1000)
+            return u"The number of levels is a whole number from 1 to 1000"_s;
+        levels = Contours::levels(zMin, zMax, args[i++].toInt());
+        chosen = true;
+    } else if (i < args.size() && isList(args[i])) {
+        const auto given = vector(args[i++]);
+        if (!given || given->isEmpty())
+            return u"The levels are a list of numbers"_s;
+        levels = *given;
+        chosen = true;
+    }
+    std::optional<LineSpec> spec;
+    if (i < args.size() && isText(args[i])) {
+        static const QStringList names{u"levellist"_s, u"levelstep"_s, u"showtext"_s, u"linecolor"_s};
+        if (!names.contains(args[i].toString().toLower())) {
+            spec = lineSpec(args[i].toString());
+            if (spec)
+                ++i;
+        }
+    }
+    QVariantMap own;
+    QVariantList rest;
+    if (const QString error = splitOptions(args, i, {u"levellist"_s, u"levelstep"_s, u"showtext"_s, u"linecolor"_s},
+                                           &own, &rest);
+        !error.isEmpty()) {
+        return error;
+    }
+    if (own.contains(u"levellist"_s)) {
+        const auto given = vector(own.value(u"levellist"_s));
+        if (!given || given->isEmpty())
+            return u"LevelList is a list of numbers"_s;
+        levels = *given;
+        chosen = true;
+    }
+    if (own.contains(u"levelstep"_s)) {
+        const double step = own.value(u"levelstep"_s).toDouble();
+        if (!(step > 0) || (zMax - zMin) / step > 1000)
+            return u"LevelStep needs a positive number, at most 1000 levels apart"_s;
+        levels.clear();
+        for (double v = std::ceil(zMin / step) * step; v <= zMax; v += step)
+            levels.append(std::round(v / step) * step);
+        chosen = true;
+    }
+    if (!chosen)
+        levels = Contours::levels(zMin, zMax);
+    for (double level : std::as_const(levels)) {
+        if (!std::isfinite(level))
+            return u"The levels need finite numbers"_s;
+    }
+    std::sort(levels.begin(), levels.end());
+    levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+
+    Axes::Series series;
+    series.kind = filled ? Axes::Kind::ContourFill : Axes::Kind::Contour;
+    series.isData = true;
+    series.colorValues = {zMin, zMax};
+    const auto [xMin, xMax] = std::minmax_element(grid.x.cbegin(), grid.x.cend());
+    const auto [yMin, yMax] = std::minmax_element(grid.y.cbegin(), grid.y.cend());
+    series.extent = QRectF(QPointF(*xMin, *yMin), QPointF(*xMax, *yMax));
+    // contourf draws its lines black, contour in the colormap's colors.
+    if (filled)
+        series.color = u"#000000"_s;
+    // Thin lines, as MATLAB draws contours.
+    series.lineWidth = filled ? 0.5 : 1;
+    for (double level : std::as_const(levels)) {
+        const QList<QPolygonF> lines = Contours::lines(grid, level);
+        if (!lines.isEmpty())
+            series.lines.append({level, lines});
+    }
+    if (filled) {
+        // From below the lowest level up, each band colored by its lower
+        // level, the first by the lowest value.
+        QList<double> bounds{-std::numeric_limits<double>::infinity()};
+        bounds.append(levels);
+        bounds.append(std::numeric_limits<double>::infinity());
+        for (qsizetype k = 0; k + 1 < bounds.size(); ++k) {
+            const QList<QPolygonF> patches = Contours::band(grid, bounds[k], bounds[k + 1]);
+            if (!patches.isEmpty())
+                series.fills.append({k == 0 ? zMin : bounds[k], patches});
+        }
+    }
+    if (spec) {
+        apply(series, *spec);
+        // A color in the spec colors the lines; a marker means nothing here.
+        series.marker.clear();
+    }
+    if (own.contains(u"showtext"_s))
+        series.showText = isOn(own.value(u"showtext"_s));
+    if (own.contains(u"linecolor"_s)) {
+        const QVariant value = own.value(u"linecolor"_s);
+        const QString text = value.toString().toLower();
+        if (isText(value) && text == u"none") {
+            series.lineStyle = u"none"_s;
+        } else if (isText(value) && text == u"flat") {
+            series.color.clear();
+        } else if (const auto color = colorOf(value)) {
+            series.color = *color;
+        } else {
+            return u"%1 is not a color"_s.arg(value.toString());
+        }
+    }
+    QList<Axes::Series> added{series};
+    if (const QString error = applyOptions(added, rest, 0); !error.isEmpty())
+        return error;
+    Axes *axes = current();
+    const bool fresh = !axes->hold() || axes->count() == 0;
+    if (const QString error = axes->add(added, false); !error.isEmpty())
+        return error;
+    // MATLAB fits contours tightly.
+    if (fresh)
+        axes->setView(axes->limits(), axes->equal(), true);
+    return {};
+}
+
+QString Figure::setColorbar(const QVariantList &args)
+{
+    bool shown = true;
+    if (args.size() > 1)
+        return u"colorbar takes \"on\" or \"off\""_s;
+    if (args.size() == 1) {
+        const QString value = args[0].toString().toLower();
+        if (args[0].typeId() == QMetaType::Bool)
+            shown = args[0].toBool();
+        else if (value == u"off" || value == u"hide" || value == u"delete")
+            shown = false;
+        // On, or a place for it, which here is always to the right.
+    }
+    current()->setColorbar(shown);
+    return {};
+}
+
+QString Figure::setColorLimits(const QVariant &value)
+{
+    QList<double> limits{Axes::Auto, Axes::Auto};
+    if (isText(value)) {
+        if (value.toString().toLower() != u"auto")
+            return u"clim takes [low, high] or \"auto\""_s;
+    } else {
+        const auto given = vector(value);
+        if (!given || given->size() != 2)
+            return u"clim takes [low, high] or \"auto\""_s;
+        for (int k = 0; k < 2; ++k)
+            limits[k] = std::isinf((*given)[k]) ? Axes::Auto : (*given)[k];
+        if (!std::isnan(limits[0]) && !std::isnan(limits[1]) && !(limits[0] < limits[1]))
+            return u"clim needs low < high"_s;
+    }
+    current()->setColorLimits(limits);
+    return {};
+}
+
+QVariantList Figure::colorLimits()
+{
+    const auto [low, high] = current()->colorRange();
+    return {low, high};
+}
+
+QString Figure::setTicks(int axis, const QVariant &value)
+{
+    const QString name = axis == 0 ? u"xticks"_s : u"yticks"_s;
+    QList<double> ticks;
+    if (isText(value)) {
+        if (value.toString().toLower() != u"auto")
+            return u"%1 takes increasing numbers or \"auto\""_s.arg(name);
+    } else {
+        const auto given = vector(value);
+        if (!given)
+            return u"%1 takes increasing numbers or \"auto\""_s.arg(name);
+        for (qsizetype k = 0; k < given->size(); ++k) {
+            if (!std::isfinite((*given)[k]) || (k > 0 && !((*given)[k] > (*given)[k - 1])))
+                return u"%1 takes increasing numbers or \"auto\""_s.arg(name);
+        }
+        ticks = *given;
+        if (ticks.size() > 1000)
+            return u"%1 takes at most 1000 ticks"_s.arg(name);
+    }
+    current()->setTicks(axis, ticks);
+    return {};
+}
+
+QString Figure::setTickLabels(int axis, const QVariant &value)
+{
+    QStringList labels;
+    if (isText(value)) {
+        if (value.toString().toLower() != u"auto")
+            labels = value.toString().split(u'\n');
+    } else if (isList(value)) {
+        for (const QVariant &item : value.toList())
+            labels.append(isNumber(item) ? QString::number(item.toDouble(), 'g', 6) : item.toString());
+    } else {
+        return u"%1 takes a list of labels or \"auto\""_s.arg(axis == 0 ? u"xticklabels"_s : u"yticklabels"_s);
+    }
+    current()->setTickLabels(axis, labels);
+    return {};
+}
+
+QVariantList Figure::ticks(int axis)
+{
+    QVariantList list;
+    for (double tick : current()->ticks(axis))
+        list.append(tick);
+    return list;
 }

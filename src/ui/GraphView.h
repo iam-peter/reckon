@@ -5,6 +5,7 @@
 #include "core/Axes.h"
 
 #include <QColor>
+#include <QImage>
 #include <QFont>
 #include <QPointer>
 #include <QQuickPaintedItem>
@@ -46,6 +47,8 @@ class GraphView : public QQuickPaintedItem
     Q_PROPERTY(bool xLog READ xLog NOTIFY rangeChanged)
     Q_PROPERTY(bool yLog READ yLog NOTIFY rangeChanged)
     Q_PROPERTY(bool polar READ polar NOTIFY rangeChanged)
+    // y downwards, as images and axis("ij") have it.
+    Q_PROPERTY(bool yReverse READ yReverse NOTIFY rangeChanged)
     Q_PROPERTY(bool showGrid MEMBER m_showGrid NOTIFY styleChanged)
     Q_PROPERTY(QColor backgroundColor MEMBER m_backgroundColor NOTIFY styleChanged)
     Q_PROPERTY(QColor gridColor MEMBER m_gridColor NOTIFY styleChanged)
@@ -78,6 +81,7 @@ public:
     bool xLog() const { return m_xLog; }
     bool yLog() const { return m_yLog; }
     bool polar() const { return m_polar; }
+    bool yReverse() const { return m_yReverse; }
     QStringList errors() const { return m_errors; }
     bool hovering() const { return m_hovering; }
     qreal hoverX() const { return m_hoverX; }
@@ -151,6 +155,20 @@ private:
         // Scattered markers: each one's size in pixels and color.
         QList<qreal> sizes;
         QList<QColor> colors;
+        // An image: its cells' values row by row and colors, the area it
+        // covers, and whether each cell shows its value.
+        QList<double> values;
+        QImage image;
+        QRectF extent;
+        bool cellText = false;
+        // Contours: their lines and bands, with a color each from the
+        // colormap; the lines in `color` unless levelColors.
+        QList<Axes::Shapes> lines;
+        QList<QColor> lineColors;
+        QList<Axes::Shapes> fills;
+        QList<QColor> fillColors;
+        bool levelColors = false;
+        bool showText = false;
         bool visible = true;
     };
 
@@ -178,7 +196,10 @@ private:
     Number sample(const Curve &curve, qreal x) const;
     QColor ink(const QColor &color) const;
     void paintGrid(QPainter *painter);
-    void paintTickLabels(QPainter *painter);
+    // `backed`: on a patch of the background, over what was drawn.
+    void paintTickLabels(QPainter *painter, bool backed = false);
+    void paintImage(QPainter *painter, const Curve &curve);
+    void paintContours(QPainter *painter, const Curve &curve);
     void paintPolarGrid(QPainter *painter);
     // The radius polar axes show, the view's, and its rings' step.
     qreal polarRadius() const;
@@ -204,6 +225,7 @@ private:
     bool m_xLog = false;
     bool m_yLog = false;
     bool m_polar = false;
+    bool m_yReverse = false;
     // Whether the figure's view is in charge, and whether the user moved
     // away from it.
     bool m_fitting = false;

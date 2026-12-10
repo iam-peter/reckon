@@ -58,6 +58,22 @@ public:
     Q_INVOKABLE QString area(const QVariantList &args);
     // subplot(rows, columns, index or indices)
     Q_INVOKABLE QString subplot(const QVariantList &args);
+    // imagesc(C), imagesc(x, y, C, clims): the values as an image, with
+    // the colormap spanning them.
+    Q_INVOKABLE QString imagesc(const QVariantList &args);
+    // heatmap(C), heatmap(xvalues, yvalues, C, ...): an image of labelled
+    // cells, each showing its value, with a colorbar.
+    Q_INVOKABLE QString heatmap(const QVariantList &args);
+    // contour(Z), contour(X, Y, Z, levels, spec, ...); contourf filled.
+    Q_INVOKABLE QString contour(const QVariantList &args, bool filled = false);
+    Q_INVOKABLE QString setColorbar(const QVariantList &args);
+    // clim([low, high]) or "auto"; colorLimits() the range in use.
+    Q_INVOKABLE QString setColorLimits(const QVariant &value);
+    Q_INVOKABLE QVariantList colorLimits();
+    // xticks and yticks (axis 0 and 1): values, or "auto"; their labels.
+    Q_INVOKABLE QString setTicks(int axis, const QVariant &value);
+    Q_INVOKABLE QString setTickLabels(int axis, const QVariant &value);
+    Q_INVOKABLE QVariantList ticks(int axis);
     // "title", "xlabel", "ylabel" or "sgtitle".
     Q_INVOKABLE QString setText(const QString &which, const QString &text);
     Q_INVOKABLE QString setLegend(const QVariantList &args);

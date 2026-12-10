@@ -17,6 +17,7 @@ qt_add_qml_module(reckon_core
         core/Worksheet.h core/Worksheet.cpp
         core/Axes.h core/Axes.cpp
         core/Colormap.h core/Colormap.cpp
+        core/Contours.h core/Contours.cpp
         core/Figure.h core/Figure.cpp
         core/ScriptEngine.h core/ScriptEngine.cpp
         core/ScriptLibrary.h core/ScriptLibrary.cpp
@@ -63,6 +64,7 @@ qt_add_qml_module(reckon_ui
     SOURCES
         ui/GraphView.h ui/GraphView.cpp
         ui/PlotStyle.h ui/PlotStyle.cpp
+        ui/ColorBar.h ui/ColorBar.cpp
         ui/SeriesSwatch.h ui/SeriesSwatch.cpp
         ui/ExpressionHighlighter.h ui/ExpressionHighlighter.cpp
         ui/Clipboard.h

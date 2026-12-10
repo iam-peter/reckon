@@ -372,6 +372,35 @@ private slots:
         QTRY_VERIFY(graphs[0]->property("yMin").toDouble() <= 0 && graphs[0]->property("yMax").toDouble() >= 3);
         screenshot(window, u"subplots"_s);
 
+        // Contours and images: a colorbar beside the graph, spanning their
+        // values; an image's first row on top.
+        QVERIFY(calc->script()->run(u"contourf(peaks(30)); colorbar(); title('Peaks')"_s));
+        QTRY_VERIFY(fetchGraph() && scriptGraph->width() > 0);
+        QTRY_VERIFY(axesItem(u"colorBar"_s) && axesItem(u"colorBar"_s)->isVisible());
+        QQuickItem *colorBar = axesItem(u"colorBar"_s);
+        QTRY_VERIFY(colorBar->width() > 20);
+        QTRY_VERIFY(colorBar->mapToScene({}).x() >= scriptGraph->mapToScene({scriptGraph->width(), 0}).x());
+        QCOMPARE(colorBar->property("minimum").toDouble(), calc->script()->figure()->current()->colorMin());
+        QVERIFY(!scriptGraph->property("yReverse").toBool());
+        screenshot(window, u"contours"_s);
+        QVERIFY(calc->script()->run(u"imagesc([[1, 2, 3], [4, 5, 6]])"_s));
+        QTRY_VERIFY(fetchGraph() && scriptGraph->property("yReverse").toBool());
+        QTRY_COMPARE(scriptGraph->property("yMin").toDouble(), 0.5);
+        QCOMPARE(scriptGraph->property("yMax").toDouble(), 2.5);
+        QVERIFY(!axesItem(u"colorBar"_s)->isVisible());
+        // The first row, the smaller values, is drawn at the top.
+        QTest::qWait(50);
+        const QImage picture = window->grabWindow();
+        const QPointF top = scriptGraph->mapToScene({scriptGraph->width() / 2, scriptGraph->height() / 4});
+        const QPointF bottom = scriptGraph->mapToScene({scriptGraph->width() / 2, scriptGraph->height() * 3 / 4});
+        const qreal scale = picture.width() / window->width();
+        QVERIFY(QColor(picture.pixel((top * scale).toPoint())).lightnessF()
+                < QColor(picture.pixel((bottom * scale).toPoint())).lightnessF());
+        QVERIFY(calc->script()->run(u"heatmap(['mon', 'tue', 'wed'], ['am', 'pm'], [[1, 2, 3], [6, 5, 4]])"_s));
+        QTRY_VERIFY(fetchGraph() && scriptGraph->property("yReverse").toBool());
+        QTRY_VERIFY(axesItem(u"colorBar"_s) && axesItem(u"colorBar"_s)->isVisible());
+        screenshot(window, u"heatmap"_s);
+
         // A run that plots nothing has no graph.
         QVERIFY(calc->script()->run(u"print('just text')"_s));
         QTRY_COMPARE(scriptPane->property("graph").value<QQuickItem *>(), nullptr);

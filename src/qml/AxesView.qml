@@ -17,9 +17,12 @@ ColumnLayout {
     required property font monoFont
     property alias graph: axesGraph
     // The axes' series, each with its color, the palette's where the
-    // script gave none, and what is wrong with it.
+    // script gave none, and what is wrong with it. Contours and images
+    // without one take theirs from the colormap.
     readonly property var entries: axes ? axes.entries.map((entry, i) => Object.assign({}, entry, {
-        color: entry.color !== "" ? entry.color : String(Theme.curveColor(i)),
+        color: entry.color !== "" ? entry.color
+             : ["contour", "contourf", "image"].includes(entry.kind) ? "transparent"
+             : String(Theme.curveColor(i)),
         error: axesGraph.errors[i] ?? "",
     })) : []
 
@@ -68,6 +71,7 @@ ColumnLayout {
                     markerFace: legendItem.modelData.markerFace
                     edgeColor: legendItem.modelData.edgeColor
                     faceAlpha: legendItem.modelData.faceAlpha
+                    colormap: view.axes.colormap
                     background: Theme.graphBackground
                     fallback: Theme.graphAxis
                 }
@@ -115,6 +119,20 @@ ColumnLayout {
             gridColor: Theme.graphGrid
             axisColor: Theme.graphAxis
             textColor: Theme.graphAxis
+            font: view.uiFont
+        }
+
+        ColorBar {
+            objectName: "colorBar"
+            visible: view.axes?.colorbar ?? false
+            Layout.fillHeight: true
+            Layout.leftMargin: 4
+            Layout.preferredWidth: implicitWidth
+            colormap: view.axes?.colormap ?? "viridis"
+            minimum: view.axes?.colorMin ?? 0
+            maximum: view.axes?.colorMax ?? 1
+            textColor: Theme.graphAxis
+            borderColor: Theme.graphAxis
             font: view.uiFont
         }
     }

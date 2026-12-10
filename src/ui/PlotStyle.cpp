@@ -6,6 +6,8 @@
 #include <cmath>
 #include <numbers>
 
+using namespace Qt::StringLiterals;
+
 namespace PlotStyle {
 
 Qt::PenStyle penStyle(const QString &lineStyle)
@@ -119,6 +121,30 @@ QColor visible(const QColor &color, const QColor &background, const QColor &fall
     return std::fabs(color.lightnessF() - background.lightnessF()) < 0.12 && color.hslSaturationF() < 0.25
                ? fallback
                : color;
+}
+
+qreal niceStep(qreal rough)
+{
+    if (!(rough > 0) || !std::isfinite(rough))
+        return 1;
+    const qreal power = std::pow(10.0, std::floor(std::log10(rough)));
+    const qreal normalized = rough / power;
+    if (normalized < 1.5)
+        return power;
+    if (normalized < 3.5)
+        return 2 * power;
+    if (normalized < 7.5)
+        return 5 * power;
+    return 10 * power;
+}
+
+QString tickLabel(qreal value, qreal step)
+{
+    if (std::fabs(value) < step / 1000)
+        return u"0"_s;
+    QString label = QString::number(value, 'g', 6);
+    label.replace(u"e+"_s, u"e"_s);
+    return label;
 }
 
 } // namespace PlotStyle

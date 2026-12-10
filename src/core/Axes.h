@@ -3,6 +3,7 @@
 #include <QList>
 #include <QObject>
 #include <QPointF>
+#include <QPolygonF>
 #include <QRectF>
 #include <QVariantList>
 #include <QtQml/qqmlregistration.h>
@@ -11,9 +12,11 @@
 
 // One plot area of a figure, as MATLAB's axes: its series, each a curve
 // of an expression in x or data drawn as lines, steps, stems, bars,
-// areas or scattered markers, and what is around them: title, labels,
-// legend, grid, log scales, limits, whether it is polar, and whether
-// the next plot replaces or adds (hold). Figure's commands change it.
+// areas, scattered markers, contours or an image, and what is around
+// them: title, labels, legend, grid, ticks, log scales, limits, which
+// way y runs, the values the colormap spans and its colorbar, whether
+// it is polar, and whether the next plot replaces or adds (hold).
+// Figure's commands change it.
 class Axes : public QObject
 {
     Q_OBJECT
@@ -39,20 +42,34 @@ class Axes : public QObject
     Q_PROPERTY(bool equal READ equal NOTIFY changed)
     Q_PROPERTY(bool tight READ tight NOTIFY changed)
     Q_PROPERTY(bool polar READ polar NOTIFY changed)
+    // y downwards, as axis("ij") and images have it.
+    Q_PROPERTY(bool yReverse READ yReverse NOTIFY changed)
     // The outer radius of polar axes; NaN to fit the data.
     Q_PROPERTY(double rLimit READ rLimit NOTIFY changed)
     // Whether the view fits the data, rather than the standard view of
     // calc.plot's curves.
     Q_PROPERTY(bool fitted READ fitted NOTIFY changed)
-    // The figure's colormap, which scattered markers' values go through.
+    // The figure's colormap, which scattered markers' values, images and
+    // contours go through, and the values it spans: clim's, or those of
+    // the series.
     Q_PROPERTY(QString colormap READ colormap NOTIFY changed)
+    Q_PROPERTY(double colorMin READ colorMin NOTIFY changed)
+    Q_PROPERTY(double colorMax READ colorMax NOTIFY changed)
+    Q_PROPERTY(bool colorbar READ colorbar NOTIFY changed)
     // Where in the figure, from 0 to 1 across and down.
     Q_PROPERTY(QRectF cell READ cell CONSTANT)
 
 public:
     static constexpr double Auto = std::numeric_limits<double>::quiet_NaN();
 
-    enum class Kind { Line, Stairs, Stem, Bar, Area, Scatter };
+    enum class Kind { Line, Stairs, Stem, Bar, Area, Scatter, Contour, ContourFill, Image };
+
+    // A contour's lines at one level, or the patches between two.
+    struct Shapes
+    {
+        double value = 0;
+        QList<QPolygonF> shapes;
+    };
 
     struct Series
     {
@@ -87,8 +104,21 @@ public:
         double faceAlpha = 1;
         // Scattered markers: each one's size in points, and values the
         // colormap turns into their colors; empty for one size and color.
+        // An image's values, row by row, and the values of contours'
+        // data, which set the range the colormap spans.
         QList<double> sizes;
         QList<double> colorValues;
+        // An image: its columns, the area it covers, and whether each
+        // cell shows its value, as heatmap has it.
+        qsizetype columns = 0;
+        QRectF extent;
+        bool cellText = false;
+        // Contours: lines at each level, and for filled ones the patches
+        // from each level to the next, colored by the lower; the levels
+        // labelled along the lines with ShowText.
+        QList<Shapes> lines;
+        QList<Shapes> fills;
+        bool showText = false;
         QString label;
         bool inLegend = true;
         // calc.plot's curves keep the standard view.
@@ -113,10 +143,20 @@ public:
     bool equal() const { return m_equal; }
     bool tight() const { return m_tight; }
     bool polar() const { return m_polar; }
+    bool yReverse() const { return m_yReverse; }
     double rLimit() const { return m_rLimit; }
     bool fitted() const;
     QRectF cell() const { return m_cell; }
     QString colormap() const { return m_colormap; }
+    // clim: NaN for an end the series set.
+    const QList<double> &colorLimits() const { return m_colorLimits; }
+    double colorMin() const { return colorRange().first; }
+    double colorMax() const { return colorRange().second; }
+    std::pair<double, double> colorRange() const;
+    bool colorbar() const { return m_colorbar; }
+    // Ticks a script set, empty for the view's; labels for them in turn.
+    const QList<double> &ticks(int axis) const { return axis == 0 ? m_xTicks : m_yTicks; }
+    const QStringList &tickLabels(int axis) const { return axis == 0 ? m_xTickLabels : m_yTickLabels; }
     // The label a series shows in the legend.
     QString labelOf(int index) const;
 
@@ -136,6 +176,11 @@ public:
     void setView(const QList<double> &limits, bool equal, bool tight);
     void setRLimit(double limit);
     void setColormap(const QString &name);
+    void setYReverse(bool reverse);
+    void setColorLimits(const QList<double> &limits);
+    void setColorbar(bool shown);
+    void setTicks(int axis, const QList<double> &ticks);
+    void setTickLabels(int axis, const QStringList &labels);
 
 signals:
     void changed();
@@ -159,4 +204,11 @@ private:
     bool m_polar = false;
     double m_rLimit = Auto;
     QString m_colormap = QStringLiteral("viridis");
+    bool m_yReverse = false;
+    QList<double> m_colorLimits{Auto, Auto};
+    bool m_colorbar = false;
+    QList<double> m_xTicks;
+    QList<double> m_yTicks;
+    QStringList m_xTickLabels;
+    QStringList m_yTickLabels;
 };
